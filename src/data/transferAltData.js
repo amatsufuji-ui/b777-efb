@@ -1,4 +1,4 @@
-// transferAltData.js — 2026-11-19 (管制移管高度表 [For Reference Only / Transfer
+// transferAltData.js — 2026-11-23 (管制移管高度表 [For Reference Only / Transfer
 // Altitude Table] 2025年7月25日改訂・FO推進部 をデータ化したもの)
 //
 // 目的地空港 (ICAO) ごとに、Transfer point (NAVLOG のウェイポイント名と照合) と
@@ -18,6 +18,13 @@
 //   - RJFK VEKVO は原表で FL200 と FL160 の2行が条件の記載なく並んでいるため、
 //     disp で併記する (条件が判明したら分けること)。
 //   - ROAH PRIUS は使用滑走路で FL220 (RWY36) / FL180 (RWY18) が変わるため併記。
+//   - RWY で変わるものは disp に滑走路番号を入れる (2026-11-23): RJCC の
+//     IDEMI/NAVER は alt 自体に (01)/(19) を付け、PRIUS は disp を
+//     'FL220(36)/180(18)' とした。
+//   - 国際線の4空港 (KORD・RCTP・RKSI・RKSS) は原表には無く、2026-11-23 に
+//     本人の運航知識で追加したもの。RCTP は台北アプローチへの移管が DRAKE
+//     付近 (APU VOR の手前約40nm) で、値は降下計画の目安 (RWY05: FL200 /
+//     RWY23: FL140)。RKSI/RKSS は GUKDO 等の通過高度の指示が目安。
 //   - 長い表記 (At or below 等) は alt に原表どおり保持し、表示用に disp を持つ。
 //
 // エントリ形式: { points: [名前...], alt: '原表の表記', from?: [ICAO...], disp?: '表示用' }
@@ -125,8 +132,8 @@ export const TRANSFER_ALT_TABLE = {
     { points: ['RUMOI'], alt: 'FL350' },
   ],
   RJCC: [
-    { points: ['IDEMI'], alt: 'FL150' }, // RWY01 in use 時 (PROP は NONUT A120)
-    { points: ['NAVER'], alt: 'FL170' }, // RWY19 in use 時 (PROP は IBURI FL160)
+    { points: ['IDEMI'], alt: 'FL150(01)' }, // RWY01 in use 時 (PROP は NONUT A120)
+    { points: ['NAVER'], alt: 'FL170(19)' }, // RWY19 in use 時 (PROP は IBURI FL160)
   ],
   RJCK: [
     { points: ['SUMGA'], alt: 'FL150' },
@@ -157,7 +164,7 @@ export const TRANSFER_ALT_TABLE = {
     { points: ['CHOKA'], alt: 'FL190' },
   ],
   RJTT: [
-    { points: ['TEDIX', 'MILIT', 'MESSE', 'ESKEN'], alt: 'FL160' },
+    { points: ['TEDIX', 'MILIT', 'MESSE'], alt: 'FL160' },
     { points: ['DOLBA', 'TOPIT'], alt: 'FL150' },
     { points: ['SELNO'], alt: 'FL210' },
     { points: ['SPENS'], alt: 'FL220' },
@@ -253,7 +260,7 @@ export const TRANSFER_ALT_TABLE = {
     { points: ['HIZET', 'MINTO'], alt: 'FL340' },
   ],
   ROAH: [
-    { points: ['PRIUS'], alt: 'FL220 (RWY36 in use) / FL180 (RWY18 in use)', disp: 'FL220/180' },
+    { points: ['PRIUS'], alt: 'FL220 (RWY36 in use) / FL180 (RWY18 in use)', disp: 'FL220(36)/180(18)' },
     { points: ['GEMNI'], alt: 'FL130' },
   ],
   ROMY: [
@@ -264,6 +271,25 @@ export const TRANSFER_ALT_TABLE = {
   ],
   ROIG: [
     { points: ['GANAS'], alt: 'FL300' },
+  ],
+  // ---- 国際線 (2026-11-23 本人の運航知識で追加、原表には無い) ----
+  KORD: [
+    { points: ['ZZIPR'], alt: 'FL310' },
+  ],
+  RCTP: [
+    // 成田方面からの到着便は APU (ANBU) VOR の手前約40nm (DRAKE 付近) で
+    // 台北アプローチに移管。値は降下計画の目安 (Descent Planning)。
+    { points: ['DRAKE', 'GRACE'], alt: 'FL200 (RWY05 in use) / FL140 (RWY23 in use)', disp: 'FL200(05)/140(23)' },
+  ],
+  RKSI: [
+    // PAROT 通過後に降下指示、一般的に Cross GUKDO at FL180 を受けて
+    // GUKDO 付近からレーダーベクター。
+    { points: ['GUKDO'], alt: 'FL180' },
+  ],
+  RKSS: [
+    // 通常 GUKDO または BASEM を FL160 で通過する指示。GUKDO 接近に伴い
+    // ソウルアプローチに移管。
+    { points: ['GUKDO', 'BASEM'], alt: 'FL160' },
   ],
 };
 

@@ -1,4 +1,4 @@
-// NavlogView.fixed-v31.jsx — 2026-11-21 (fixed-v30 + GET WX の先読みを全路線に拡大: 実機確認で「ビューアで一度開いた (切り替えた) 路線は未来フレームまで読めるが、触れていない路線はオフラインで出ない」ことが分かった。本人の運航では福岡→羽田でも鹿児島-東京の断面が参考になるなど、他路線の断面も使うため、GET WX (明示操作) のタイミングで路線断面だけは全10種 (199・101〜109) を先読みする。経度断面と平面図は自動選択分のみ (便の読み込み時の先読みも従来通り自動選択分のみ)。それ以外は fixed-v30 のまま)
+// NavlogView.fixed-v33.jsx — 2026-11-23 (fixed-v32 + ヘッダーの移管チップから「移管」の文字を削除し、ポイント名と高度だけにした (本人指示)。あわせて transferAltData.js を更新: RJCC IDEMI/NAVER に滑走路番号 (01)/(19)、ROAH PRIUS の disp を FL220(36)/180(18) にし、国際線4空港 (KORD ZZIPR FL310、RCTP DRAKE/GRACE、RKSI GUKDO FL180、RKSS GUKDO/BASEM FL160) を追加。それ以外は fixed-v32 のまま)
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { SafeIcon } from './SharedComponents';
 import { renderQRCode } from './qrcode';
@@ -1710,6 +1710,20 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
       if (transferBlankFrom < 0 || !calculatedData || !calculatedData.flightData) return new Set();
       return new Set(calculatedData.flightData.slice(transferBlankFrom).map(r => r.wp));
   }, [calculatedData, transferBlankFrom]);
+
+  // ヘッダー表示用の移管ポイント一覧 (2026-11-23 fixed-v32): 全行を走査し、
+  // 移管高度表に一致した (ポイント名, 高度) を航路順に集める。重複は除く。
+  const transferPoints = useMemo(() => {
+      const fd = calculatedData && calculatedData.flightData;
+      if (!fd || !parsedDestIcao) return [];
+      const seen = new Set();
+      const out = [];
+      for (const row of fd) {
+          const alt = findTransferAlt(parsedDestIcao, parsedDepIcao, row.wp);
+          if (alt && !seen.has(row.wp)) { seen.add(row.wp); out.push({ wp: row.wp, alt }); }
+      }
+      return out;
+  }, [calculatedData, parsedDestIcao, parsedDepIcao]);
   // SYNC (QR) 送信用: ブランク区間の ALT/TMP/WND を落とした actuals
   const syncActuals = useMemo(() => {
       if (!actuals || transferBlankWpSet.size === 0) return actuals;
@@ -2778,6 +2792,9 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                 {parsedDate && <span className="text-[11px] sm:text-xs font-bold text-blue-300 bg-blue-900/40 border border-blue-500/40 rounded px-1.5 py-0.5">{parsedDate}</span>}
                 <span className="text-[11px] sm:text-xs font-bold text-slate-300 bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5">ZFW:{parsedPzfw}</span>
                 <span className="text-[11px] sm:text-xs font-bold text-slate-300 bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5">TAXI OUT/IN: {parsedTaxiOut}/{parsedTaxiIn}M</span>
+                {transferPoints.map((tp) => (
+                  <span key={tp.wp} title="管制移管高度" className="text-[11px] sm:text-xs font-black text-red-400 bg-red-500/10 border border-red-500/40 rounded px-1.5 py-0.5 whitespace-nowrap">{tp.wp} {tp.alt}</span>
+                ))}
             </div>
           </div>
           
