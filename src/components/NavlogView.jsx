@@ -1,4 +1,4 @@
-// NavlogView.fixed-v33.jsx — 2026-11-23 (fixed-v32 + ヘッダーの移管チップから「移管」の文字を削除し、ポイント名と高度だけにした (本人指示)。あわせて transferAltData.js を更新: RJCC IDEMI/NAVER に滑走路番号 (01)/(19)、ROAH PRIUS の disp を FL220(36)/180(18) にし、国際線4空港 (KORD ZZIPR FL310、RCTP DRAKE/GRACE、RKSI GUKDO FL180、RKSS GUKDO/BASEM FL160) を追加。それ以外は fixed-v32 のまま)
+// NavlogView.fixed-v37.jsx — 2026-11-28 (fixed-v36 + 表示の調整 (本人指示): (1) 併記する STD の文字サイズを ETD と同じ 13px・極太に上げた。(2) 到着側は ETA を表示せず STA だけにする: 改訂版では STA 欄の主表示を元の STA (保存・手入力した値) に切り替え、現地時刻も STA 基準で換算する。元の STA が未登録なら STA 欄は ---- で、入力は従来通りチップ列のボタンから。ETA の値は SKEW-T 等の内部計算には従来通り parsedSta として保持する (表示だけの変更)。それ以外は fixed-v36 のまま)
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { SafeIcon } from './SharedComponents';
 import { renderQRCode } from './qrcode';
@@ -1344,6 +1344,84 @@ const wxIdbLoadRecord = async () => {
 
 
 // =========================================================================
+// 元の STD/STA の保存 (2026-11-28 fixed-v35): 改訂版 CFP は ETD/ETA のみで
+// 元の STD/STA が分からないため、通常版を読み込んだときに IndexedDB
+// '7pt-sched' へ便単位 (便名|日付|出発地|到着地) で保存し、改訂版の
+// 読み込み時に引き当てる。手入力した値も同じ場所に保存する。
+const schedIdbOpen = () => new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB unavailable')); return; }
+    const req = indexedDB.open('7pt-sched', 1);
+    req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains('sched')) d.createObjectStore('sched');
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+});
+const schedIdbLoad = async (key) => {
+    let db;
+    try { db = await schedIdbOpen(); } catch (e) { return null; }
+    try {
+        return await new Promise((resolve) => {
+            const rq = db.transaction('sched', 'readonly').objectStore('sched').get(key);
+            rq.onsuccess = () => resolve(rq.result || null);
+            rq.onerror = () => resolve(null);
+        });
+    } finally { db.close(); }
+};
+const schedIdbSave = async (key, rec) => {
+    let db;
+    try { db = await schedIdbOpen(); } catch (e) { return; }
+    try {
+        await new Promise((resolve) => {
+            const rq = db.transaction('sched', 'readwrite').objectStore('sched').put(rec, key);
+            rq.onsuccess = () => resolve();
+            rq.onerror = () => resolve();
+        });
+    } finally { db.close(); }
+};
+
+// STD/STA 手入力ダイアログ (2026-11-28 fixed-v35): 紙の CFP 等で元の
+// 時刻が分かる場合に、Z 時刻の4桁で入力して保存する。
+const SchedInputModal = ({ isOpen, initialStd, initialSta, onClose, onSave }) => {
+    const [stdText, setStdText] = useState('');
+    const [staText, setStaText] = useState('');
+    useEffect(() => {
+        if (isOpen) { setStdText(initialStd || ''); setStaText(initialSta || ''); }
+    }, [isOpen, initialStd, initialSta]);
+    if (!isOpen) return null;
+    const valid = /^\d{4}$/.test(stdText) && /^\d{4}$/.test(staText);
+    const inputCls = "bg-slate-800 border border-slate-600 rounded px-2 py-1.5 text-base font-mono font-black text-white text-center w-24 focus:outline-none focus:border-blue-500";
+    return (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={onClose}>
+            <div className="bg-[#0f172a] border border-slate-600 rounded-xl shadow-2xl w-full max-w-xs p-4" onClick={(e) => e.stopPropagation()}>
+                <div className="text-sm font-black text-white mb-1">元の STD / STA を入力</div>
+                <div className="text-[11px] text-slate-400 mb-3">Z時刻の4桁で入力してください。保存され、ETD/ETAと併記されます。</div>
+                <div className="flex items-end justify-center gap-4 mb-4">
+                    <div className="flex flex-col items-center gap-1">
+                        <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">STD (Z)</label>
+                        <input type="text" inputMode="numeric" pattern="\d*" lang="en" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                            placeholder="1055" maxLength={4} value={stdText}
+                            onChange={(e) => setStdText(e.target.value.replace(/[^0-9]/g, ''))} className={inputCls} />
+                    </div>
+                    <div className="flex flex-col items-center gap-1">
+                        <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">STA (Z)</label>
+                        <input type="text" inputMode="numeric" pattern="\d*" lang="en" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                            placeholder="1235" maxLength={4} value={staText}
+                            onChange={(e) => setStaText(e.target.value.replace(/[^0-9]/g, ''))} className={inputCls} />
+                    </div>
+                </div>
+                <div className="flex gap-2">
+                    <button type="button" onClick={onClose} className="flex-1 px-3 py-2 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-bold">キャンセル</button>
+                    <button type="button" disabled={!valid} onClick={() => onSave(stdText, staText)}
+                        className="flex-1 px-3 py-2 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-black">保存</button>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// =========================================================================
 // EXPORT 用の元PDF (CFP) の IndexedDB 永続化 (2026-11-16 fixed-v13)
 // 従来、元PDFのバイト列とテキスト座標はセッション復元で意図的に落として
 // いたため、アプリ再起動のたびに EXPORT の初回でファイル再選択が必要
@@ -1473,6 +1551,10 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
   const [parsedTaxiIn, setParsedTaxiIn] = useState(5); 
   const [parsedDate, setParsedDate] = useState("16JUL26");
   const [parsedSta, setParsedSta] = useState("");
+  // 元の STD/STA (改訂版 CFP での併記用、2026-11-28 fixed-v35)
+  const [schedTimes, setSchedTimes] = useState(null); // { std: '1055', sta: '1235' } (Z, HHMM)
+  const [localSchedSta, setLocalSchedSta] = useState(""); // 元の STA の現地時刻 (到着空港TZ)
+  const [isSchedInputOpen, setIsSchedInputOpen] = useState(false);
   const [parsedDestIcao, setParsedDestIcao] = useState("KJFK");
   const [is15gLimit, setIs15gLimit] = useState(false);
   const [parsedEetList, setParsedEetList] = useState([]);
@@ -2127,6 +2209,35 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
     });
   };
 
+  // 元の STD/STA の保存・引き当て (2026-11-28 fixed-v35): 通常版では
+  // 現在の STD/STA を保存し、改訂版 (ETD/ETA) では保存済みを引き当てる。
+  const schedKey = (flightNo && parsedDate && parsedDepIcao && parsedDestIcao)
+      ? [flightNo, parsedDate, parsedDepIcao, parsedDestIcao].join('|') : null;
+  const isEtdMode = !!(navlogData && navlogData.depTimeLabel === 'ETD');
+  useEffect(() => { setSchedTimes(null); }, [schedKey]);
+  useEffect(() => {
+      if (!schedKey || !navlogData) return;
+      if (navlogData.depTimeLabel === 'ETD') {
+          let alive = true;
+          schedIdbLoad(schedKey).then((rec) => {
+              if (alive && rec && rec.std && rec.sta) setSchedTimes({ std: rec.std, sta: rec.sta });
+          });
+          return () => { alive = false; };
+      }
+      if (navlogData.stdH !== undefined && navlogData.stdM !== undefined && navlogData.staH !== undefined && navlogData.staM !== undefined) {
+          const p2 = (n) => String(n).padStart(2, '0');
+          schedIdbSave(schedKey, {
+              std: `${p2(navlogData.stdH)}${p2(navlogData.stdM)}`,
+              sta: `${p2(navlogData.staH)}${p2(navlogData.staM)}`,
+          });
+      }
+  }, [schedKey, navlogData]);
+  const handleSchedSave = (std, sta) => {
+      setSchedTimes({ std, sta });
+      if (schedKey) schedIdbSave(schedKey, { std, sta });
+      setIsSchedInputOpen(false);
+  };
+
   useEffect(() => {
     if (parsedDepIcao && navlogData && navlogData.stdH !== undefined && navlogData.stdM !== undefined && parsedDate) {
         try {
@@ -2188,6 +2299,27 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
         setLocalSta("");
     }
   }, [parsedSta, parsedDate, parsedDestIcao]);
+
+  // 元の STA の現地時刻換算 (2026-11-28 fixed-v37): localSta と同じ方法で
+  // 到着空港のタイムゾーンに換算する。
+  useEffect(() => {
+    const sta = schedTimes && schedTimes.sta;
+    if (parsedDestIcao && sta && sta.length === 4 && parsedDate) {
+      try {
+        const day = parsedDate.substring(0, 2);
+        const monthMap = {JAN:0, FEB:1, MAR:2, APR:3, MAY:4, JUN:5, JUL:6, AUG:7, SEP:8, OCT:9, NOV:10, DEC:11};
+        const monthStr = parsedDate.substring(2, 5).toUpperCase();
+        const mon = monthMap[monthStr] !== undefined ? monthMap[monthStr] : 0;
+        const yy = 2000 + parseInt(parsedDate.substring(5, 7), 10);
+        const utcDate = new Date(Date.UTC(yy, mon, day, parseInt(sta.substring(0, 2), 10), parseInt(sta.substring(2, 4), 10)));
+        if (!isNaN(utcDate.getTime())) {
+          const tz = getLocalTimeZone(parsedDestIcao);
+          const localTimeStr = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(utcDate);
+          setLocalSchedSta(localTimeStr.replace(':', ''));
+        } else setLocalSchedSta("");
+      } catch (e) { setLocalSchedSta(""); }
+    } else setLocalSchedSta("");
+  }, [schedTimes, parsedDate, parsedDestIcao]);
 
   useEffect(() => {
     let isMounted = true;
@@ -2722,6 +2854,14 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
         destIcao={parsedDestIcao}
       />
 
+      <SchedInputModal
+        isOpen={isSchedInputOpen}
+        initialStd={schedTimes ? schedTimes.std : ''}
+        initialSta={schedTimes ? schedTimes.sta : ''}
+        onClose={() => setIsSchedInputOpen(false)}
+        onSave={handleSchedSave}
+      />
+
       <SkewTViewerModal
         pages={skewtPages}
         nightPages={skewtNightPages}
@@ -2795,6 +2935,10 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                 {transferPoints.map((tp) => (
                   <span key={tp.wp} title="管制移管高度" className="text-[11px] sm:text-xs font-black text-red-400 bg-red-500/10 border border-red-500/40 rounded px-1.5 py-0.5 whitespace-nowrap">{tp.wp} {tp.alt}</span>
                 ))}
+                {isEtdMode && !schedTimes && (
+                  <button type="button" onClick={() => setIsSchedInputOpen(true)} title="元の STD/STA を手入力する"
+                    className="text-[11px] sm:text-xs font-bold text-amber-300 bg-amber-500/10 border border-dashed border-amber-500/50 rounded px-1.5 py-0.5 whitespace-nowrap hover:bg-amber-500/20">STD/STAを入力</button>
+                )}
             </div>
           </div>
           
@@ -2803,13 +2947,17 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
             <div className="flex items-center gap-2 bg-[#0f172a] px-2 py-1.5 rounded-lg border border-slate-700 shadow-inner">
               
               <div className="flex flex-col items-center px-1">
-                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider leading-none mb-1">STD(Z/L)</span>
+                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider leading-none mb-1">{(navlogData && navlogData.depTimeLabel) || 'STD'}(Z/L)</span>
                 <div className="flex items-center gap-1.5 h-4">
                   <span className="text-[13px] font-mono font-extrabold text-slate-300 leading-none">
                     {navlogData && navlogData.stdH !== undefined && navlogData.stdM !== undefined ? `${String(navlogData.stdH).padStart(2, '0')}${String(navlogData.stdM).padStart(2, '0')}` : "----"}
                   </span>
                   <span className="text-xs font-mono font-bold text-cyan-300/80 leading-none">({localStd || "----"})</span>
                 </div>
+                {isEtdMode && schedTimes && (
+                  <button type="button" onClick={() => setIsSchedInputOpen(true)} title="元の STD（タップで修正）"
+                    className="mt-1 text-[13px] font-mono font-extrabold text-slate-300 leading-none hover:text-white">STD {schedTimes.std}Z</button>
+                )}
               </div>
 
               <div className="w-px h-6 bg-slate-700"></div>
@@ -2857,11 +3005,18 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
               <div className="w-px h-6 bg-slate-700"></div>
 
               <div className="flex flex-col items-center justify-center px-1 min-w-[80px]">
-                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider leading-none mb-1">STA (Z/L)</span>
-                <div className="flex items-center gap-1 h-4">
-                  <span className="text-[13px] font-mono font-extrabold text-slate-300 leading-none">{parsedSta || "----"}</span>
-                  <span className="text-xs font-mono font-bold text-cyan-300/80 leading-none">({localSta || "----"})</span>
-                </div>
+                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider leading-none mb-1">{isEtdMode ? 'STA' : ((navlogData && navlogData.staTimeLabel) || 'STA')} (Z/L)</span>
+                {isEtdMode ? (
+                  <button type="button" onClick={() => setIsSchedInputOpen(true)} title="元の STA（タップで修正）" className="flex items-center gap-1 h-4">
+                    <span className="text-[13px] font-mono font-extrabold text-slate-300 leading-none">{schedTimes ? schedTimes.sta : "----"}</span>
+                    <span className="text-xs font-mono font-bold text-cyan-300/80 leading-none">({localSchedSta || "----"})</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1 h-4">
+                    <span className="text-[13px] font-mono font-extrabold text-slate-300 leading-none">{parsedSta || "----"}</span>
+                    <span className="text-xs font-mono font-bold text-cyan-300/80 leading-none">({localSta || "----"})</span>
+                  </div>
+                )}
               </div>
 
               <div className="w-px h-6 bg-slate-700"></div>

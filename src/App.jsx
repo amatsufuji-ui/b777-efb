@@ -1,8 +1,8 @@
-// App-24.jsx — 2026-11-21 (App-23 + GET WX の先読みを完了まで待つように変更: 実機で GET WX 後も触れていない路線がオフラインで出なかった。原因は、先読み (NavlogView 側の <img> 読み込み) が GET WX の完了トーストと無関係に裏で走っており、トースト直後に機内モードにすると大半が読み終わっていなかったこと。そこで App 側でも全路線 (199・101〜109) + 自動選択の経度・FL のフレームを <img> で読み、全部終わる (または失敗する) のを待ってから完了トーストを出すようにした。トーストに先読み枚数を追加。それ以外は App-23 のまま)
+// App-25.jsx — 2026-11-28 (App-24 + STD/STA が ETD/ETA に変わる改訂版 CFP に対応: 遅延等で再計算された CFP (例: ANA0270/03) はヘッダー行が「ETD 1113Z/2013L ETA 1253Z/2153L」になり STD/STA が無いため、従来は出発・到着時刻が読めず SKEW-T の基準時刻やヘッダー表示が欠落した。STD/STA が無い場合に限り、ヘッダー行形式 (Z/現地 の併記) に限定した ETD/ETA のフォールバックを追加し、stdH/stdM・staH/staM に格納する。あわせて depTimeLabel/staTimeLabel を返し、ヘッダーと GET WX ダイアログのラベルも ETD/ETA に切り替わる。それ以外は App-24 のまま)
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import * as LucideIcons from 'lucide-react';
 
-const APP_VERSION = "14.6"; 
+const APP_VERSION = "14.7"; 
 
 import { RAW_CSV_DATA, aircraftRegistrationList, BUDDYCOM_LINKS, ICAO_COORDS } from './data/flightData';
 import { aircraftPerformanceData, defaultCruiseWeights, defaultLandingWeights, modelKeyMap, AIRCRAFT_DIMENSIONS, SEAT_DATA, CRUISE_PERF_DATA, VREF_DATA, HOLD_SPD_DATA_RAW, MANEUVER_1_3G_MACH_DATA, TARGET_PITCH_N1_DATA_RAW, LANDING_DIST_DATA_RAW, B777_WIND_LIMITS, MAX_MAN_DATA } from './data/perfData';
@@ -488,7 +488,7 @@ const parseSkewTDelayMin = (value) => {
 // 気象図だけの再取得 (SKEW-T は作り直さない) もここから選べる。
 // 確定時は onConfirm({ delayMin, includeSkewt, includeWx }) を渡す。
 // 閉じるのは × ボタンと「キャンセル」のみ (LoadDataModal と同じ)。
-const GetWxDialog = ({ isOpen, onClose, onConfirm, stdHours, stdMins, taxiOutMins }) => {
+const GetWxDialog = ({ isOpen, onClose, onConfirm, stdHours, stdMins, taxiOutMins, depTimeLabel }) => {
     const [text, setText] = useState('');
     const [includeSkewt, setIncludeSkewt] = useState(true);
     const [includeWx, setIncludeWx] = useState(true);
@@ -504,7 +504,7 @@ const GetWxDialog = ({ isOpen, onClose, onConfirm, stdHours, stdMins, taxiOutMin
     const summaryText = delayMin === 0
         ? '遅延なし（NAVLOGのETO通り）で計算します'
         : `全地点のETOを ${delayMin > 0 ? '+' : ''}${delayMin}分 ずらして計算します`;
-    const depText = `離陸基準（STD + TAXI OUT）: ${fmtHM(baseDepMin)}${delayMin !== 0 ? ` → ${fmtHM(baseDepMin + delayMin)}` : ''}`;
+    const depText = `離陸基準（${depTimeLabel || 'STD'} + TAXI OUT）: ${fmtHM(baseDepMin)}${delayMin !== 0 ? ` → ${fmtHM(baseDepMin + delayMin)}` : ''}`;
     const chips = [0, 30, 60, 90, 120];
     const canRun = includeSkewt || includeWx;
     const checkRow = (checked, onChange, label, sub) => (
@@ -1106,16 +1106,39 @@ export default function App() {
       fltTimeM = parseInt(ftMatch[2], 10);
     }
 
+    // 改訂版 CFP (遅延等で再計算された便) では STD/STA が ETD/ETA に
+    // 置き換わる (2026-11-28、ANA0270/03 の実物で確認: ヘッダー行が
+    // 「ETD 1113Z/2013L ETA 1253Z/2153L」になる)。STD/STA が無い場合に
+    // 限り ETD/ETA を同じ格納先に読み、ラベルを depTimeLabel/staTimeLabel
+    // で返す。ETD/ETA 側は本文中の他の ETD 表記 (「FD DATA BASED ON …
+    // FOR ETD 271055Z」や「ETD 11:13UTC」等) を拾わないよう、ヘッダー行
+    // 特有の「HHMMZ/HHMML」形式に限定する。
+    let depTimeLabel = 'STD';
+    let staTimeLabel = 'STA';
     const stdMatch = text.match(/STD\s+(\d{2})\.?(\d{2})/i);
     if (stdMatch) {
       stdH = parseInt(stdMatch[1], 10);
       stdM = parseInt(stdMatch[2], 10);
+    } else {
+      const etdMatch = text.match(/ETD\s+(\d{2})(\d{2})Z\/\d{4}L/i);
+      if (etdMatch) {
+        stdH = parseInt(etdMatch[1], 10);
+        stdM = parseInt(etdMatch[2], 10);
+        depTimeLabel = 'ETD';
+      }
     }
 
     const staMatch = text.match(/STA\s+(\d{2})(\d{2})Z/i) || text.match(/STA\s+(\d{2})\.?(\d{2})/i);
     if (staMatch) {
       staH = parseInt(staMatch[1], 10);
       staM = parseInt(staMatch[2], 10);
+    } else {
+      const etaMatch = text.match(/ETA\s+(\d{2})(\d{2})Z\/\d{4}L/i);
+      if (etaMatch) {
+        staH = parseInt(etaMatch[1], 10);
+        staM = parseInt(etaMatch[2], 10);
+        staTimeLabel = 'ETA';
+      }
     }
 
     const taxiRegex = /(?:AVG|TAXI|OUT|CONX)[\s\S]*?(\d+)\/(\d+)MIN\s*AVG:\s*(\d+)\/(\d+)MIN/i;
@@ -1510,7 +1533,7 @@ export default function App() {
 
     return { 
         newPlan, fNo, flightIdRaw, flightId: flightIdRaw, rInfo, depIcao, destIcao, dest: destIcao, pReg, pPzfw, pTaxiOut, pTaxiIn, pDate, 
-        ptow, pldw, alt, isa, toElev, ldElev, fltTimeH, fltTimeM, stdH, stdM, staH, staM, pCrewCount,
+        ptow, pldw, alt, isa, toElev, ldElev, fltTimeH, fltTimeM, stdH, stdM, staH, staM, depTimeLabel, staTimeLabel, pCrewCount,
         fullRouteStr, route: fullRouteStr, etopsAltns: extractedEtopsAltns, isEtops207, loadId: Date.now(), parsedEtopsInfo,
         isTaxiFallback, eetList
     };
@@ -2428,6 +2451,7 @@ export default function App() {
         stdHours={stdHours}
         stdMins={stdMins}
         taxiOutMins={taxiOutMins}
+        depTimeLabel={navlogData ? navlogData.depTimeLabel : undefined}
       />
 
       <input type="file" accept="application/pdf" className="hidden" ref={pdfInputRef} onChange={handleAppPdfUpload} />
