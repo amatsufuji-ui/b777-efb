@@ -1,17 +1,8 @@
-// WeatherRadarView.updated-fbjp3.jsx — 2026-11-28 (updated-fbjp2 + SIG (国際 SIGMET) レイヤー追加: AWC の国際 SIGMET をポリゴン+ラベルで表示する。AWC API は CORS ヘッダーが無いため、アプリからは自サイトの Cloudflare Pages Function (/api/isigmet、functions/api/isigmet.js をプロジェクト直下に配置) 経由で取得する。10分ごとに再取得。色は現象別 (TURB 橙 / ICE 水色 / TS 赤 / VA 紫 / MTW 黄)、破線ポリゴン+「TURB SEV / FL220-FL300」形式のラベル、タップで原文ポップアップ。LAYERS 欄の FBJP の隣に SIG チェックボックス (既定 ON)。それ以外は updated-fbjp2 のまま)
+// WeatherRadarView.updated-sig.jsx — 2026-11-28 (FBJP レイヤーを撤去し、SIG (国際 SIGMET) レイヤーのみにした版。本人判断で FBJP は見送り (図法の違いで位置合わせが近似に留まるため)。SIG は updated-fbjp4 の実装のまま: /api/isigmet (Pages Function 中継) から取得し、現象別の破線ポリゴン+横長ラベル、タップで原文ポップアップ、10分ごと再取得。LAYERS 欄に SIG チェックボックス (既定 ON)。それ以外は元の WeatherRadarView のまま)
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 // 衛星ソース定義・担当衛星の自動判定・担当範囲クリップは satelliteSources.js に分離
 import { pickSatelliteForLongitude, latLngBoundsForSatellite, buildGoesTileUrl, buildHimawariTileUrl, buildMeteosatWmsParams, EUMETSAT_WMS_URL } from './satelliteSources';
 
-// FBJP (国内悪天予想図) レイヤー (2026-11-28 updated-fbjp):
-// 図は 1525x1130 の白地チャートで、左端に凡例列がある。地図部分だけを
-// 切り出して重ねる。切り出し枠と範囲は図の地物から実測 (薩摩半島先端
-// 130.65E/31.2N、宗谷岬 141.93E/45.5N、北緯30度線から約 40.4px/度)。
-// 白地の除去は CSS (下の .fbjp-overlay) で行い、Leaflet 側は
-// L.imageOverlay の className に指定する。位置は近似で、実機で微調整する。
-const FBJP_URL = 'https://www.data.jma.go.jp/airinfo/data/pict/fbjp/fbjp.png';
-const FBJP_FRAME = { x: 332, y: 52, w: 1180, h: 1010 }; // 切り出す地図部分 (px)
-const FBJP_BOUNDS = [[21.12, 119.64], [46.38, 148.84]]; // [[南緯, 西経], [北緯, 東経]]
 
 // SIG (国際 SIGMET) レイヤー (2026-11-28 updated-fbjp3):
 // AWC (aviationweather.gov) の isigmet GeoJSON を、自サイトの Pages Function
@@ -1191,7 +1182,7 @@ const WeatherRadarMap = ({
     deviationNM, setDeviationNM, opacity, setOpacity,
     showHimawari, setShowHimawari, showGoesEast, setShowGoesEast, showGoesWest, setShowGoesWest, showMeteosat, setShowMeteosat,
     showPolar, setShowPolar,
-    showRadar, setShowRadar, showFBJP, showSIG, showNavlogRoute, setShowNavlogRoute,
+    showRadar, setShowRadar, showSIG, showNavlogRoute, setShowNavlogRoute,
     showAirspace, setShowAirspace, showFIR, setShowFIR, safeFrameIndex
 }) => {
   const mapContainerRef = useRef(null);
@@ -1270,44 +1261,7 @@ const WeatherRadarMap = ({
   const polarM02LayerRef = useRef(null);
   const polarM03LayerRef = useRef(null);
   const radarLayerRef = useRef(null);
-  const fbjpLayerRef = useRef(null);
-  const fbjpUrlRef = useRef(null);
-  const [fbjpImgUrl, setFbjpImgUrl] = useState(null);
 
-  // FBJP 画像の取得と地図部分の切り出し (2026-11-28 updated-fbjp)。
-  // JMA は CORS * なので fetch できる。凡例列を除いた地図部分だけを
-  // canvas で切り出し、blob URL にして imageOverlay に渡す。
-  useEffect(() => {
-    let alive = true;
-    const loadFbjp = async () => {
-      try {
-        const res = await fetch(FBJP_URL, { cache: 'no-store' });
-        if (!res.ok) return;
-        const blob = await res.blob();
-        const tmpUrl = URL.createObjectURL(blob);
-        const imgEl = new Image();
-        imgEl.onload = () => {
-          try {
-            const cv = document.createElement('canvas');
-            cv.width = FBJP_FRAME.w; cv.height = FBJP_FRAME.h;
-            cv.getContext('2d').drawImage(imgEl, -FBJP_FRAME.x, -FBJP_FRAME.y);
-            cv.toBlob((out) => {
-              URL.revokeObjectURL(tmpUrl);
-              if (!alive || !out) return;
-              if (fbjpUrlRef.current) URL.revokeObjectURL(fbjpUrlRef.current);
-              fbjpUrlRef.current = URL.createObjectURL(out);
-              setFbjpImgUrl(fbjpUrlRef.current);
-            }, 'image/png');
-          } catch (e) { URL.revokeObjectURL(tmpUrl); }
-        };
-        imgEl.onerror = () => URL.revokeObjectURL(tmpUrl);
-        imgEl.src = tmpUrl;
-      } catch (e) { console.warn('FBJP fetch failed', e); }
-    };
-    loadFbjp();
-    const t = setInterval(loadFbjp, 30 * 60 * 1000); // FBJP は 1日2回更新のため 30分で十分
-    return () => { alive = false; clearInterval(t); if (fbjpUrlRef.current) URL.revokeObjectURL(fbjpUrlRef.current); };
-  }, []);
   const opacityRef = useRef(opacity); // 地図初期化は初回マウント時の不透明度だけを使い、値の変化では地図を作り直さない
 
   useEffect(() => {
@@ -1340,11 +1294,8 @@ const WeatherRadarMap = ({
 
           map.createPane('radarPane');
           map.getPane('radarPane').style.zIndex = 300; // レーダーは必ずサテライトの上に描画する
-          map.createPane('fbjpPane');
-          map.getPane('fbjpPane').style.zIndex = 310; // FBJP はサテライト/レーダーの上、航路・空域の下
-
           map.createPane('sigPane');
-          map.getPane('sigPane').style.zIndex = 320; // SIG (SIGMET) は FBJP の上、FIR の下
+          map.getPane('sigPane').style.zIndex = 320; // SIG (SIGMET) はサテライト/レーダーの上、FIR の下
 
           map.createPane('firPane');
           map.getPane('firPane').style.zIndex = 350; // FIR境界: サテライト/レーダーより上、ルート等の overlayPane(400) より下
@@ -1532,19 +1483,7 @@ const WeatherRadarMap = ({
     radarLayerRef.current.setOpacity(showRadar ? opacity : 0);
   }, [isMapLoaded, frameIndex, safeFrameIndex, opacity, showHimawari, showGoesEast, showGoesWest, showMeteosat, showPolar, showRadar, jmaFrames, rvRadarFrames, maxFrames]);
 
-  // FBJP オーバーレイの表示/非表示 (2026-11-28 updated-fbjp)。
-  // 白地の除去は .fbjp-overlay の CSS (invert + hue-rotate + screen) で行う。
-  useEffect(() => {
-    if (!isMapLoaded || !mapInstanceRef.current || !window.L || !fbjpImgUrl) return;
-    const map = mapInstanceRef.current;
-    if (!fbjpLayerRef.current) {
-      fbjpLayerRef.current = window.L.imageOverlay(fbjpImgUrl, FBJP_BOUNDS, { opacity, className: 'fbjp-overlay', pane: 'fbjpPane', interactive: false });
-    } else if (fbjpLayerRef.current._url !== fbjpImgUrl) {
-      fbjpLayerRef.current.setUrl(fbjpImgUrl);
-    }
-    if (showFBJP) { fbjpLayerRef.current.addTo(map); fbjpLayerRef.current.setOpacity(opacity); }
-    else if (map.hasLayer(fbjpLayerRef.current)) map.removeLayer(fbjpLayerRef.current);
-  }, [isMapLoaded, fbjpImgUrl, showFBJP, opacity]);
+
 
   // SIG (SIGMET) の取得 (2026-11-28 updated-fbjp3): 初回 + 10分ごと。
   const sigGroupRef = useRef(null);
@@ -1784,7 +1723,6 @@ const WeatherRadarMap = ({
   if (showMeteosat) layerNames.push("METEOSAT");
   if (showPolar) layerNames.push("POLAR");
   if (showRadar) layerNames.push("RADAR");
-  if (showFBJP) layerNames.push("FBJP");
   if (showSIG) layerNames.push("SIG");
 
   if (layerNames.length > 0) {
@@ -1802,10 +1740,7 @@ const WeatherRadarMap = ({
   return (
     <div className="flex-1 relative w-full h-full min-h-[400px] z-0">
         <div ref={mapContainerRef} className="absolute inset-0 bg-slate-900" style={{ zIndex: 0 }} />
-        {/* FBJP オーバーレイの白地除去 (2026-11-28 updated-fbjp):
-            白を黒に反転させて screen ブレンドで透過させ、色相を 180 度回して
-            赤・緑・青のインクの色を保つ。黒い線や文字は白く見える。 */}
-        <style>{`.fbjp-overlay { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; } .sig-divicon { background: transparent; border: none; } .sig-label { transform: translate(-50%, -50%); background: rgba(8, 13, 24, 0.88); border: 1.5px solid; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 800; line-height: 1.25; text-align: center; white-space: nowrap; pointer-events: none; } .sig-label-fl { color: #e2e8f0; font-size: 10px; }`}</style>
+        <style>{`.sig-divicon { background: transparent; border: none; } .sig-label { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); background: rgba(8, 13, 24, 0.88); border: 1.5px solid; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 800; line-height: 1.25; text-align: center; white-space: nowrap; pointer-events: none; } .sig-label-fl { color: #e2e8f0; font-size: 10px; }`}</style>
         
         <div className="absolute bottom-4 left-4 z-[1000] bg-slate-900/90 border border-slate-700/80 rounded-lg p-3 backdrop-blur-sm text-xs text-slate-300 font-mono pointer-events-none space-y-1 shadow-xl min-w-[220px]">
           <div className="flex items-center justify-between text-sky-400 font-bold border-b border-slate-700 pb-2 mb-2">
@@ -1846,7 +1781,6 @@ export const WeatherRadarView = ({ navlogData }) => {
     const [showMeteosat, setShowMeteosat] = useState(true); 
     const [showPolar, setShowPolar] = useState(false); // updated7: デフォルト OFF (理由は下記 updated7 注記)
     const [showRadar, setShowRadar] = useState(true);
-    const [showFBJP, setShowFBJP] = useState(true); // updated-fbjp: FBJP レイヤー (既定 ON)
     const [showSIG, setShowSIG] = useState(true); // updated-fbjp3: SIG (SIGMET) レイヤー (既定 ON)
     const [showNavlogRoute, setShowNavlogRoute] = useState(true);
     const [showAirspace, setShowAirspace] = useState(true);
@@ -2110,7 +2044,6 @@ export const WeatherRadarView = ({ navlogData }) => {
                         <label className="flex items-center gap-1 cursor-pointer select-none text-slate-300 hover:text-white"><input type="checkbox" checked={showMeteosat} onChange={(e) => setShowMeteosat(e.target.checked)} className="accent-sky-500 rounded" /><span>METEOSAT</span></label>
                         <label className="flex items-center gap-1 cursor-pointer select-none text-slate-300 hover:text-white"><input type="checkbox" checked={showPolar} onChange={(e) => setShowPolar(e.target.checked)} className="accent-sky-500 rounded" /><span>POLAR</span></label>
                         <label className="flex items-center gap-1 cursor-pointer select-none text-slate-300 hover:text-white border-l border-slate-600 pl-2"><input type="checkbox" checked={showRadar} onChange={(e) => setShowRadar(e.target.checked)} className="accent-sky-500 rounded" /><span>RADAR</span></label>
-                        <label className="flex items-center gap-1 cursor-pointer select-none text-slate-300 hover:text-white"><input type="checkbox" checked={showFBJP} onChange={(e) => setShowFBJP(e.target.checked)} className="accent-amber-500 rounded" /><span className="font-bold text-amber-400">FBJP</span></label>
                         <label className="flex items-center gap-1 cursor-pointer select-none text-slate-300 hover:text-white"><input type="checkbox" checked={showSIG} onChange={(e) => setShowSIG(e.target.checked)} className="accent-orange-500 rounded" /><span className="font-bold text-orange-400">SIG</span></label>
                         <label className="flex items-center gap-1 cursor-pointer select-none text-slate-300 hover:text-white border-l border-slate-600 pl-2"><input type="checkbox" checked={showNavlogRoute} onChange={(e) => setShowNavlogRoute(e.target.checked)} className="accent-sky-500 rounded" /><span className="font-bold text-sky-400">Route</span></label>
                         <label className="flex items-center gap-1 cursor-pointer select-none text-slate-300 hover:text-white border-l border-slate-600 pl-2"><input type="checkbox" checked={showAirspace} onChange={(e) => setShowAirspace(e.target.checked)} className="accent-rose-500 rounded" /><span className="font-bold text-rose-400">空域(R/T/W)</span></label>
@@ -2161,7 +2094,6 @@ export const WeatherRadarView = ({ navlogData }) => {
                         setShowPolar={setShowPolar}
                         showRadar={showRadar}
                         setShowRadar={setShowRadar}
-                        showFBJP={showFBJP}
                         showSIG={showSIG}
                         showNavlogRoute={showNavlogRoute}
                         setShowNavlogRoute={setShowNavlogRoute}
