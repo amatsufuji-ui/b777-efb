@@ -84,7 +84,7 @@ NQ877,HND,Japan,BKK,Thailand,NQ,AirJapan,877,788,788 (B787-8),125,630,Sched. Pax
 JL79,HND,Japan,SGN,Vietnam,JL,JAL,79,788,788 (B787-8),125,555,Sched. Pax,JAPAN AIR,M.90/360
 OZ177,HND,Japan,ICN,South Korea,OZ,Asiana Airlines,177,333,333 (A330-300),130,410,Sched. Pax,ASIANA,M.86/330
 SQ618,SIN,Singapore,KIX,Japan,SQ,Singapore Airlines,618,787,787 (B787),130,835,Sched. Pax,SINGAPORE,M.90/360
-VJ920,HAN,Vietnam,NGO,Japan,VJ,VietJet Air,920,321,321 (A321),135,800,Sched. Pax,VIETJET,M.82/350
+VJ920,HAN,Vietnam,NGO,Japan,VJ,VienhtJet Air,920,321,321 (A321),135,800,Sched. Pax,VIETJET,M.82/350
 PR423,HND,Japan,MNL,Philippines,PR,Philippine Airlines,423,321,321 (A321),135,525,Sched. Pax,PHILLIPPINE,M.82/350
 CK648,KIX,Japan,SZX,China,CK,China Cargo Airlines,648,77F,77F (B777-Freighter),135,435,Sched. Cargo Loose,CARGO KING,M.89/350
 NH8526,XMN,China,NRT,Japan,NH,ANA,8526,76F,76F (B767 Freighter),135,610,Sched. Cargo Loose,ALL NIPPON,M.86/360

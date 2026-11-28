@@ -1,8 +1,8 @@
-// App-25.jsx — 2026-11-28 (App-24 + STD/STA が ETD/ETA に変わる改訂版 CFP に対応: 遅延等で再計算された CFP (例: ANA0270/03) はヘッダー行が「ETD 1113Z/2013L ETA 1253Z/2153L」になり STD/STA が無いため、従来は出発・到着時刻が読めず SKEW-T の基準時刻やヘッダー表示が欠落した。STD/STA が無い場合に限り、ヘッダー行形式 (Z/現地 の併記) に限定した ETD/ETA のフォールバックを追加し、stdH/stdM・staH/staM に格納する。あわせて depTimeLabel/staTimeLabel を返し、ヘッダーと GET WX ダイアログのラベルも ETD/ETA に切り替わる。それ以外は App-24 のまま)
+// App-26.jsx — 2026-11-28 (App-25 + FltInfo のトラフィック一覧の時刻ズレと重複を修正: (1) RAW_CSV_DATA の時刻は 10時未満がゼロ埋めされていない (例: 700 = 07:00) のに、パーサが4桁前提で先頭2文字を「時」として読んでいたため、朝の便が 22:00 や 01:05 のような時刻に化けていた (全行の約3割、1629行が該当)。padStart(4,'0') で揃えてから解釈する。(2) CSV には同じ便・同じ時刻で機種だけが違う行が複数ある (機種バリエーション、373行) ため、便名・出発地・到着地・出発/到着時刻が全て同じ行は先頭の1行に dedupe した。時刻の異なる運航バリエーション (188グループ) は別便として残す。それ以外は App-25 のまま)
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import * as LucideIcons from 'lucide-react';
 
-const APP_VERSION = "14.7"; 
+const APP_VERSION = "14.8"; 
 
 import { RAW_CSV_DATA, aircraftRegistrationList, BUDDYCOM_LINKS, ICAO_COORDS } from './data/flightData';
 import { aircraftPerformanceData, defaultCruiseWeights, defaultLandingWeights, modelKeyMap, AIRCRAFT_DIMENSIONS, SEAT_DATA, CRUISE_PERF_DATA, VREF_DATA, HOLD_SPD_DATA_RAW, MANEUVER_1_3G_MACH_DATA, TARGET_PITCH_N1_DATA_RAW, LANDING_DIST_DATA_RAW, B777_WIND_LIMITS, MAX_MAN_DATA } from './data/perfData';
@@ -2140,12 +2140,23 @@ export default function App() {
   const parsedFlightData = useMemo(() => {
     if (typeof RAW_CSV_DATA === 'undefined' || !RAW_CSV_DATA) return [];
     const lines = RAW_CSV_DATA.trim().split('\n').slice(2);
-    return lines.map(line => {
+    const rows = lines.map(line => {
       const cols = line.split(','); if (cols.length < 15) return null;
-      const depTimeStr = cols[10] || "0000", arrTimeStr = cols[11] || "0000";
+      // CSV の時刻は 10時未満がゼロ埋めされていない (700 = 07:00)。
+      // 4桁に揃えてから時・分に分解する (2026-11-28 App-26)。
+      const depTimeStr = (cols[10] || "0000").padStart(4, "0"), arrTimeStr = (cols[11] || "0000").padStart(4, "0");
       const depMins = parseInt(depTimeStr.substring(0, 2)) * 60 + parseInt(depTimeStr.substring(2, 4)), arrMins = parseInt(arrTimeStr.substring(0, 2)) * 60 + parseInt(arrTimeStr.substring(2, 4));
       return { id: cols[0], origin: cols[1], dest: cols[3], airlineCode: cols[5], airline: cols[6], flightNo: cols[7], equipCode: cols[8], dep: depMins, arr: arrMins, callsign: cols[13], speed: cols[14] };
     }).filter(Boolean);
+    // 同じ便・同じ時刻で機種だけが違う行 (CSV の機種バリエーション) は
+    // 先頭の1行だけに絞る (2026-11-28 App-26)。時刻が異なる行は残す。
+    const seenKeys = new Set();
+    return rows.filter(f => {
+      const k = [f.airlineCode, f.flightNo, f.origin, f.dest, f.dep, f.arr].join('|');
+      if (seenKeys.has(k)) return false;
+      seenKeys.add(k);
+      return true;
+    });
   }, []);
 
   const availableFlights = parsedFlightData, airlineCodes = [...new Set(parsedFlightData.map(f => f.airlineCode))].sort(), airlines = [...new Set(parsedFlightData.map(f => f.airline))].sort(), callsigns = [...new Set(parsedFlightData.map(f => f.callsign))].sort(), availableDeps = [...new Set(parsedFlightData.map(f => f.origin))].sort(), availableArrs = [...new Set(parsedFlightData.map(f => f.dest))].sort();
