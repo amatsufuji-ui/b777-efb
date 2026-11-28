@@ -1,4 +1,4 @@
-// WeatherRadarView.updated-sig.jsx — 2026-11-28 (FBJP レイヤーを撤去し、SIG (国際 SIGMET) レイヤーのみにした版。本人判断で FBJP は見送り (図法の違いで位置合わせが近似に留まるため)。SIG は updated-fbjp4 の実装のまま: /api/isigmet (Pages Function 中継) から取得し、現象別の破線ポリゴン+横長ラベル、タップで原文ポップアップ、10分ごと再取得。LAYERS 欄に SIG チェックボックス (既定 ON)。それ以外は元の WeatherRadarView のまま)
+// WeatherRadarView.updated-sig2.jsx — 2026-11-28 (updated-sig の SIG ラベルを文字だけに変更 (本人指示): 箱・背景・枠をやめ、現象色の太字テキスト+FL の2行だけにした。地図の上でも読めるよう文字に影だけ付けている。それ以外は updated-sig のまま)
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 // 衛星ソース定義・担当衛星の自動判定・担当範囲クリップは satelliteSources.js に分離
 import { pickSatelliteForLongitude, latLngBoundsForSatellite, buildGoesTileUrl, buildHimawariTileUrl, buildMeteosatWmsParams, EUMETSAT_WMS_URL } from './satelliteSources';
@@ -1532,7 +1532,7 @@ const WeatherRadarMap = ({
           if (area > labelArea) { labelArea = area; labelCenter = b.getCenter(); }
         }
         if (labelCenter) {
-          const html = '<div class="sig-label" style="border-color:' + color + '"><div style="color:' + color + '">' + sigNameOf(p) + '</div><div class="sig-label-fl">' + sigFlLabelOf(p) + '</div></div>';
+          const html = '<div class="sig-label"><div style="color:' + color + '">' + sigNameOf(p) + '</div><div class="sig-label-fl">' + sigFlLabelOf(p) + '</div></div>';
           group.addLayer(L.marker(labelCenter, { pane: 'sigPane', interactive: false, icon: L.divIcon({ className: 'sig-divicon', html, iconSize: [0, 0] }) }));
         }
       }
@@ -1740,7 +1740,7 @@ const WeatherRadarMap = ({
   return (
     <div className="flex-1 relative w-full h-full min-h-[400px] z-0">
         <div ref={mapContainerRef} className="absolute inset-0 bg-slate-900" style={{ zIndex: 0 }} />
-        <style>{`.sig-divicon { background: transparent; border: none; } .sig-label { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); background: rgba(8, 13, 24, 0.88); border: 1.5px solid; border-radius: 6px; padding: 2px 7px; font-size: 11px; font-weight: 800; line-height: 1.25; text-align: center; white-space: nowrap; pointer-events: none; } .sig-label-fl { color: #e2e8f0; font-size: 10px; }`}</style>
+        <style>{`.sig-divicon { background: transparent; border: none; } .sig-label { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); font-size: 11px; font-weight: 800; line-height: 1.3; text-align: center; white-space: nowrap; pointer-events: none; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 7px rgba(0, 0, 0, 0.8); } .sig-label-fl { color: #e2e8f0; font-size: 10px; }`}</style>
         
         <div className="absolute bottom-4 left-4 z-[1000] bg-slate-900/90 border border-slate-700/80 rounded-lg p-3 backdrop-blur-sm text-xs text-slate-300 font-mono pointer-events-none space-y-1 shadow-xl min-w-[220px]">
           <div className="flex items-center justify-between text-sky-400 font-bold border-b border-slate-700 pb-2 mb-2">
