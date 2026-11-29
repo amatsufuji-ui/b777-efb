@@ -1,3 +1,4 @@
+// QuickGuideModal.updated.jsx — 2026-11-29 (取扱説明書PDFへのリンクを追加: ヘッダー直下に「取扱説明書 (PDF) を開く」ボタンを追加し、public/7pt-manual.pdf を別タブで開く。それ以外は現行のまま)
 import React, { useState, useEffect } from 'react';
 import { SafeIcon } from './SharedComponents';
 
@@ -31,6 +32,12 @@ export const QuickGuideModal = ({ isOpen, onClose }) => {
           <SafeIcon name="HelpCircle" className="w-6 h-6" />
           <h2 className="text-lg font-black text-white">7PT クイックガイド</h2>
         </div>
+
+        <a href="/7pt-manual.pdf" target="_blank" rel="noreferrer"
+          className="shrink-0 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-black py-2.5 rounded-xl transition-colors shadow">
+          <SafeIcon name="BookOpen" className="w-5 h-5" />
+          取扱説明書 (PDF) を開く
+        </a>
 
         <div className="overflow-y-auto custom-scrollbar pr-2 space-y-6 text-sm text-slate-300">
 
