@@ -1,4 +1,4 @@
-// NavlogView.fixed-v37.jsx — 2026-11-28 (fixed-v36 + 表示の調整 (本人指示): (1) 併記する STD の文字サイズを ETD と同じ 13px・極太に上げた。(2) 到着側は ETA を表示せず STA だけにする: 改訂版では STA 欄の主表示を元の STA (保存・手入力した値) に切り替え、現地時刻も STA 基準で換算する。元の STA が未登録なら STA 欄は ---- で、入力は従来通りチップ列のボタンから。ETA の値は SKEW-T 等の内部計算には従来通り parsedSta として保持する (表示だけの変更)。それ以外は fixed-v36 のまま)
+// NavlogView.fixed-v39.jsx — 2026-11-29 (fixed-v38 + テンキーの適用範囲を拡大 (本人希望): ヘッダーの Takeoff 入力と STD/STA 入力ダイアログもアプリ内テンキーにした。テンキーの見た目は TenkeyPad コンポーネントに切り出して共用。STD/STA ダイアログでは欄をタップするとダイアログ内にテンキーが出る (数字のみ、完了でテンキーだけ閉じる)。それ以外は fixed-v38 のまま)
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { SafeIcon } from './SharedComponents';
 import { renderQRCode } from './qrcode';
@@ -1383,12 +1383,53 @@ const schedIdbSave = async (key, rec) => {
 
 // STD/STA 手入力ダイアログ (2026-11-28 fixed-v35): 紙の CFP 等で元の
 // 時刻が分かる場合に、Z 時刻の4桁で入力して保存する。
+// アプリ内テンキー (2026-11-29 fixed-v39 でコンポーネント化): OS キーボードは
+// 端末・欄ごとに「-」「/」等のキーが無いことがあるため、数字入力はこれで統一する。
+// extraKey には欄専用の記号 ('-' / '/' / '.') を渡す。decimalField のときだけ
+// 「.」キーも有効になる。onKey には '0'〜'9' / 'bs' / 'clear' / 'done' /
+// '.' / extraKey の文字が渡る。
+const TenkeyPad = ({ label, value, extraKey, decimalField, onKey, zClass = 'z-50' }) => (
+  <div className={`fixed inset-x-0 bottom-0 ${zClass} flex justify-center`} onPointerDown={(e) => e.preventDefault()}>
+    <div className="w-full max-w-sm bg-[#0f172a] border-t-2 border-blue-500/60 shadow-2xl px-3 pt-2" style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}>
+      <div className="flex items-center justify-between mb-2 px-1">
+        <span className="text-[11px] font-black text-slate-400 tracking-wider">{label}</span>
+        <span className="font-mono text-lg font-black text-white">{value || '—'}</span>
+      </div>
+      <div className="grid grid-cols-4 gap-1.5">
+        {['1', '2', '3', 'bs', '4', '5', '6', 'clear', '7', '8', '9', 'x', 'extra', '0', '.', 'done'].map((k) => {
+          if (k === 'x') return <div key="x" />;
+          const isExtra = k === 'extra';
+          const label2 = k === 'bs' ? '⌫' : k === 'clear' ? 'C' : k === 'done' ? '完了' : isExtra ? (extraKey || '') : k;
+          const disabled = (isExtra && !extraKey) || (k === '.' && !decimalField);
+          const action = isExtra ? extraKey : k;
+          return (
+            <button key={k} type="button" disabled={disabled}
+              onClick={() => { if (action) onKey(action); }}
+              className={`h-12 rounded font-mono text-lg font-bold transition-colors ${k === 'done' ? 'bg-blue-600 hover:bg-blue-500 text-white text-sm font-black' : 'bg-slate-800 hover:bg-slate-700 text-white'} ${disabled ? 'opacity-30' : ''}`}>
+              {label2}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  </div>
+);
+
 const SchedInputModal = ({ isOpen, initialStd, initialSta, onClose, onSave }) => {
     const [stdText, setStdText] = useState('');
     const [staText, setStaText] = useState('');
+    const [padField, setPadField] = useState(null); // 'std' | 'sta' | null (fixed-v39: ダイアログ内テンキー)
     useEffect(() => {
-        if (isOpen) { setStdText(initialStd || ''); setStaText(initialSta || ''); }
+        if (isOpen) { setStdText(initialStd || ''); setStaText(initialSta || ''); setPadField(null); }
     }, [isOpen, initialStd, initialSta]);
+    const modalPadKey = (key) => {
+        const cur = padField === 'std' ? stdText : staText;
+        const set = padField === 'std' ? setStdText : setStaText;
+        if (key === 'done') { setPadField(null); return; }
+        if (key === 'clear') { set(''); return; }
+        if (key === 'bs') { set(cur.slice(0, -1)); return; }
+        if (/^\d$/.test(key)) set((cur + key).slice(0, 4));
+    };
     if (!isOpen) return null;
     const valid = /^\d{4}$/.test(stdText) && /^\d{4}$/.test(staText);
     const inputCls = "bg-slate-800 border border-slate-600 rounded px-2 py-1.5 text-base font-mono font-black text-white text-center w-24 focus:outline-none focus:border-blue-500";
@@ -1400,15 +1441,17 @@ const SchedInputModal = ({ isOpen, initialStd, initialSta, onClose, onSave }) =>
                 <div className="flex items-end justify-center gap-4 mb-4">
                     <div className="flex flex-col items-center gap-1">
                         <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">STD (Z)</label>
-                        <input type="text" inputMode="numeric" pattern="\d*" lang="en" autoCapitalize="none" autoCorrect="off" spellCheck={false}
-                            placeholder="1055" maxLength={4} value={stdText}
-                            onChange={(e) => setStdText(e.target.value.replace(/[^0-9]/g, ''))} className={inputCls} />
+                        <input type="text" readOnly inputMode="none" lang="en" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                            placeholder="1055" value={stdText}
+                            onChange={(e) => setStdText(e.target.value.replace(/[^0-9]/g, ''))}
+                            onFocus={() => setPadField('std')} className={inputCls} />
                     </div>
                     <div className="flex flex-col items-center gap-1">
                         <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">STA (Z)</label>
-                        <input type="text" inputMode="numeric" pattern="\d*" lang="en" autoCapitalize="none" autoCorrect="off" spellCheck={false}
-                            placeholder="1235" maxLength={4} value={staText}
-                            onChange={(e) => setStaText(e.target.value.replace(/[^0-9]/g, ''))} className={inputCls} />
+                        <input type="text" readOnly inputMode="none" lang="en" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                            placeholder="1235" value={staText}
+                            onChange={(e) => setStaText(e.target.value.replace(/[^0-9]/g, ''))}
+                            onFocus={() => setPadField('sta')} className={inputCls} />
                     </div>
                 </div>
                 <div className="flex gap-2">
@@ -1416,6 +1459,10 @@ const SchedInputModal = ({ isOpen, initialStd, initialSta, onClose, onSave }) =>
                     <button type="button" disabled={!valid} onClick={() => onSave(stdText, staText)}
                         className="flex-1 px-3 py-2 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-black">保存</button>
                 </div>
+                {padField && (
+                    <TenkeyPad label={padField === 'std' ? 'STD (Z)' : 'STA (Z)'} value={padField === 'std' ? stdText : staText}
+                        extraKey={null} decimalField={false} onKey={modalPadKey} zClass="z-[60]" />
+                )}
             </div>
         </div>
     );
@@ -2238,6 +2285,48 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
       setIsSchedInputOpen(false);
   };
 
+  // アプリ内テンキー (2026-11-29 fixed-v38): NAVLOG の行入力 (ATO / FUEL /
+  // ALT / TMP / WND) は OS キーボードではなく自前のテンキーで統一する。
+  const [padTarget, setPadTarget] = useState(null); // { wp, field, label }
+  const [padValue, setPadValue] = useState("");
+  const openPad = (wp, field, label, value) => { setPadTarget({ wp, field, label }); setPadValue(value || ""); };
+  const closePad = () => {
+      if (padTarget && padTarget.field === 'ato' && padValue) setTimeout(() => scrollToCurrentFix(), 300);
+      setPadTarget(null);
+  };
+  const padApply = (next) => { setPadValue(next); if (!padTarget) return; if (padTarget.field === 'takeoff') setTakeoffTime(next); else handleUpdateActual(padTarget.wp, padTarget.field, next); };
+  const padKey = (key) => {
+      if (!padTarget) return;
+      const f = padTarget.field;
+      const v = padValue;
+      if (key === 'done') { closePad(); return; }
+      if (key === 'clear') { padApply(""); return; }
+      if (key === 'bs') {
+          if (f === 'actWind') { const d = v.replace(/[^0-9]/g, '').slice(0, -1); padApply(d.length > 3 ? `${d.slice(0, 3)}/${d.slice(3)}` : d); }
+          else padApply(v.slice(0, -1));
+          return;
+      }
+      if (f === 'ato' || f === 'takeoff') { if (/^\d$/.test(key)) padApply((v + key).slice(0, 4)); return; }
+      if (f === 'afob') {
+          if (/^\d$/.test(key)) padApply((v + key).slice(0, 6));
+          else if (key === '.' && !v.includes('.')) padApply(v === "" ? "0." : v + ".");
+          return;
+      }
+      if (f === 'actAlt') { if (/^\d$/.test(key)) padApply((v + key).slice(0, 5)); return; }
+      if (f === 'actTmp') {
+          if (key === '-') { padApply(v.startsWith('-') ? v.slice(1) : '-' + v); return; }
+          if (/^\d$/.test(key)) { const sign = v.startsWith('-') ? '-' : ''; const d = v.replace(/[^0-9]/g, ''); padApply(sign + (d + key).slice(0, 3)); }
+          return;
+      }
+      if (f === 'actWind') {
+          const d = v.replace(/[^0-9]/g, '');
+          if (/^\d$/.test(key)) { const nd = (d + key).slice(0, 6); padApply(nd.length > 3 ? `${nd.slice(0, 3)}/${nd.slice(3)}` : nd); }
+          else if (key === '/' && d.length >= 1 && d.length <= 3) padApply(d.padStart(3, '0') + '/');
+          return;
+      }
+  };
+  const padExtraKey = padTarget ? (padTarget.field === 'actTmp' ? '-' : padTarget.field === 'actWind' ? '/' : padTarget.field === 'afob' ? '.' : null) : null;
+
   useEffect(() => {
     if (parsedDepIcao && navlogData && navlogData.stdH !== undefined && navlogData.stdM !== undefined && parsedDate) {
         try {
@@ -2854,6 +2943,10 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
         destIcao={parsedDestIcao}
       />
 
+      {padTarget && (
+        <TenkeyPad label={padTarget.label} value={padValue} extraKey={padExtraKey}
+          decimalField={padTarget.field === 'afob'} onKey={padKey} />
+      )}
       <SchedInputModal
         isOpen={isSchedInputOpen}
         initialStd={schedTimes ? schedTimes.std : ''}
@@ -2966,16 +3059,16 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                 <label className="text-[10px] text-slate-400 font-bold uppercase tracking-wider leading-none mb-1">Takeoff(Z)</label>
                 <input 
                   type="text" 
-                  inputMode="numeric" 
-                  pattern="\d*" 
+                  readOnly
+                  inputMode="none" 
                   lang="en"
                   autoCapitalize="none" 
                   autoCorrect="off" 
                   spellCheck={false}
                   placeholder="HHMM" 
-                  maxLength={4} 
                   value={takeoffTime} 
                   onChange={(e) => setTakeoffTime(e.target.value.replace(/[^0-9]/g, ''))} 
+                  onFocus={() => openPad(null, 'takeoff', 'TAKEOFF (Z)', takeoffTime)}
                   className="bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[13px] font-mono font-black text-white text-center w-16 h-5 focus:outline-none focus:border-blue-500 transition-colors" 
                 />
               </div>
@@ -3311,21 +3404,16 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                       <span className="text-blue-400 font-mono text-[15px] font-extrabold leading-none">{row.revisedEtoStr || "----"}</span>
                       <input 
                           type="text" 
-                          inputMode="numeric" 
-                          pattern="\d*" 
+                          readOnly
+                          inputMode="none" 
                           lang="en"
                           autoCapitalize="none"
                           autoCorrect="off"
                           spellCheck={false}
                           placeholder="ATO" 
-                          maxLength={4} 
                           value={row.ato} 
                           onChange={(e) => handleUpdateActual(row.wp, 'ato', e.target.value.replace(/[^0-9]/g, ''))} 
-                          onBlur={() => {
-                              if (row.ato) {
-                                  setTimeout(() => scrollToCurrentFix(), 300);
-                              }
-                          }}
+                          onFocus={() => openPad(row.wp, 'ato', 'ATO', row.ato)}
                           className={`w-full max-w-[65px] mx-auto bg-[#05070a] border rounded py-1 text-center font-mono text-[13px] font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 transition-colors ${row.ato ? 'border-blue-500/50 text-white' : 'border-slate-700 text-slate-400'}`} 
                       />
                     </div>
@@ -3337,7 +3425,8 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                     <div className="w-[56px] shrink-0 flex flex-col px-0.5 gap-1 items-center">
                       <input 
                           type="text" 
-                          inputMode="decimal" 
+                          readOnly
+                          inputMode="none" 
                           lang="en"
                           autoCapitalize="none"
                           autoCorrect="off"
@@ -3345,6 +3434,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                           placeholder="RMG" 
                           value={row.afob} 
                           onChange={(e) => handleUpdateActual(row.wp, 'afob', e.target.value.replace(/[^0-9.]/g, ''))} 
+                          onFocus={() => openPad(row.wp, 'afob', 'FUEL', row.afob)}
                           className={`w-full bg-[#05070a] border rounded py-1 text-center font-mono text-[13px] font-bold focus:outline-none focus:ring-1 focus:ring-green-500 transition-colors ${row.afob ? 'border-green-500/50 text-white' : 'border-slate-700 text-slate-400'}`} 
                       />
                       <span className={`font-mono text-[10px] leading-none ${row.fuelDiff > 0 ? 'text-green-400 font-bold' : row.fuelDiff < 0 ? 'text-red-400 font-bold' : 'text-transparent'}`}>
@@ -3362,8 +3452,8 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                             <span className="absolute -top-3.5 text-[10px] text-slate-500 font-mono leading-none">{row.plnAlt || ""}</span>
                             <input 
                               type="text" 
-                              inputMode="numeric" 
-                              pattern="\d*" 
+                              readOnly
+                              inputMode="none" 
                               lang="en"
                               autoCapitalize="characters" 
                               autoCorrect="off"
@@ -3371,6 +3461,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                               placeholder="ALT" 
                               value={row.actAlt} 
                               onChange={(e) => handleUpdateActual(row.wp, 'actAlt', e.target.value.toUpperCase())} 
+                              onFocus={() => openPad(row.wp, 'actAlt', 'ALT', row.actAlt)}
                               className="w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-colors shadow-inner px-0.5" 
                             />
                         </div>
@@ -3378,8 +3469,8 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                             <span className="absolute -top-3.5 text-[10px] text-slate-500 font-mono leading-none">{row.plnTmp || ""}</span>
                             <input 
                               type="text" 
-                              inputMode="numeric" 
-                              pattern="[-0-9]*" 
+                              readOnly
+                              inputMode="none" 
                               lang="en"
                               autoCapitalize="characters" 
                               autoCorrect="off"
@@ -3387,6 +3478,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                               placeholder="TMP" 
                               value={row.actTmp} 
                               onChange={(e) => handleUpdateActual(row.wp, 'actTmp', e.target.value)} 
+                              onFocus={() => openPad(row.wp, 'actTmp', 'TMP', row.actTmp)}
                               className="w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-colors shadow-inner px-0.5" 
                             />
                         </div>
@@ -3394,16 +3486,16 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                             <span className="absolute -top-3.5 text-[10px] text-slate-500 font-mono leading-none">{row.plnWind || ""}</span>
                             <input 
                               type="text" 
-                              inputMode="numeric" 
-                              pattern="\d*" 
+                              readOnly
+                              inputMode="none" 
                               lang="en"
                               autoCapitalize="characters" 
                               autoCorrect="off"
                               spellCheck={false}
                               placeholder="WND" 
-                              maxLength={7}
                               value={row.actWind} 
                               onChange={(e) => { const d = e.target.value.replace(/[^0-9]/g, '').slice(0, 6); handleUpdateActual(row.wp, 'actWind', d.length > 3 ? `${d.slice(0, 3)}/${d.slice(3)}` : d); }} 
+                              onFocus={() => openPad(row.wp, 'actWind', 'WND', row.actWind)}
                               className="w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-colors shadow-inner px-0.5" 
                             />
                         </div>
