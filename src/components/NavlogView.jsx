@@ -1,4 +1,4 @@
-// NavlogView.fixed-v39.jsx — 2026-11-29 (fixed-v38 + テンキーの適用範囲を拡大 (本人希望): ヘッダーの Takeoff 入力と STD/STA 入力ダイアログもアプリ内テンキーにした。テンキーの見た目は TenkeyPad コンポーネントに切り出して共用。STD/STA ダイアログでは欄をタップするとダイアログ内にテンキーが出る (数字のみ、完了でテンキーだけ閉じる)。それ以外は fixed-v38 のまま)
+// NavlogView.fixed-v40.jsx — 2026-11-29 (fixed-v39 + ATOテンキーに NOW ボタンを追加 (本人希望): 押すと現在の UTC 時刻 (HHMM) が ATO に入り、テンキーが閉じて次のフィックスへスクロールする (従来の ATO 入力完了時と同じ動き)。NOW は TenkeyPad の showNow のときだけ空きスロットに表示。それ以外は fixed-v39 のまま)
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { SafeIcon } from './SharedComponents';
 import { renderQRCode } from './qrcode';
@@ -1388,7 +1388,7 @@ const schedIdbSave = async (key, rec) => {
 // extraKey には欄専用の記号 ('-' / '/' / '.') を渡す。decimalField のときだけ
 // 「.」キーも有効になる。onKey には '0'〜'9' / 'bs' / 'clear' / 'done' /
 // '.' / extraKey の文字が渡る。
-const TenkeyPad = ({ label, value, extraKey, decimalField, onKey, zClass = 'z-50' }) => (
+const TenkeyPad = ({ label, value, extraKey, decimalField, onKey, zClass = 'z-50', showNow = false }) => (
   <div className={`fixed inset-x-0 bottom-0 ${zClass} flex justify-center`} onPointerDown={(e) => e.preventDefault()}>
     <div className="w-full max-w-sm bg-[#0f172a] border-t-2 border-blue-500/60 shadow-2xl px-3 pt-2" style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}>
       <div className="flex items-center justify-between mb-2 px-1">
@@ -1397,7 +1397,13 @@ const TenkeyPad = ({ label, value, extraKey, decimalField, onKey, zClass = 'z-50
       </div>
       <div className="grid grid-cols-4 gap-1.5">
         {['1', '2', '3', 'bs', '4', '5', '6', 'clear', '7', '8', '9', 'x', 'extra', '0', '.', 'done'].map((k) => {
-          if (k === 'x') return <div key="x" />;
+          if (k === 'x') {
+            if (!showNow) return <div key="x" />;
+            return (
+              <button key="x" type="button" onClick={() => onKey('now')}
+                className="h-12 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-black transition-colors">NOW</button>
+            );
+          }
           const isExtra = k === 'extra';
           const label2 = k === 'bs' ? '⌫' : k === 'clear' ? 'C' : k === 'done' ? '完了' : isExtra ? (extraKey || '') : k;
           const disabled = (isExtra && !extraKey) || (k === '.' && !decimalField);
@@ -2299,6 +2305,14 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
       if (!padTarget) return;
       const f = padTarget.field;
       const v = padValue;
+      if (key === 'now') {
+        if (f === 'ato') {
+          const d = new Date();
+          padApply(String(d.getUTCHours()).padStart(2, '0') + String(d.getUTCMinutes()).padStart(2, '0'));
+          closePad();
+        }
+        return;
+      }
       if (key === 'done') { closePad(); return; }
       if (key === 'clear') { padApply(""); return; }
       if (key === 'bs') {
@@ -2945,7 +2959,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
 
       {padTarget && (
         <TenkeyPad label={padTarget.label} value={padValue} extraKey={padExtraKey}
-          decimalField={padTarget.field === 'afob'} onKey={padKey} />
+          decimalField={padTarget.field === 'afob'} showNow={padTarget.field === 'ato'} onKey={padKey} />
       )}
       <SchedInputModal
         isOpen={isSchedInputOpen}
