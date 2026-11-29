@@ -1,10 +1,10 @@
-// App.updated-eng-inop-default.jsx — 2026-11-29 (DASHBOARDのLANDING性能のデフォルトを「ENG INOP + 離陸重量」に変更 (本人希望): 初期状態の landingCondition を '1 ENG INOP' にし、機番変更・機種変更でのリセット時も ENG INOP を既定に (重量は読み込み済みCFPがあれば PTOW、無ければ機種別デフォルト)。CFP読み込み時の既存ロジックにより、ENG INOP のときは自動で landingWeight = PTOW・pressureAlt = 出発地標高 になる。それ以外は現行 App.jsx のまま)
+// App-27.jsx — 2026-11-29 (App-26.jsx + DASHBOARDのLANDING性能のデフォルトを「ENG INOP + 離陸重量」に変更 (本人希望)。※先に渡した App.updated-eng-inop-default.jsx は、今日アップロードされた古い App.jsx (GET WX より前の世代) を土台にしたため SKEW-T が先祖帰りした。本版は現行系統の App-26 を土台に同じ変更だけを入れたもの。変更は landingCondition の初期値と機番/機種変更時のリセット値のみ。それ以外は App-26 のまま)
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import * as LucideIcons from 'lucide-react';
 
-const APP_VERSION = "15.3"; 
+const APP_VERSION = "15.2"; 
 
-import { RAW_CSV_DATA, aircraftRegistrationList, BUDDYCOM_LINKS } from './data/flightData';
+import { RAW_CSV_DATA, aircraftRegistrationList, BUDDYCOM_LINKS, ICAO_COORDS } from './data/flightData';
 import { aircraftPerformanceData, defaultCruiseWeights, defaultLandingWeights, modelKeyMap, AIRCRAFT_DIMENSIONS, SEAT_DATA, CRUISE_PERF_DATA, VREF_DATA, HOLD_SPD_DATA_RAW, MANEUVER_1_3G_MACH_DATA, TARGET_PITCH_N1_DATA_RAW, LANDING_DIST_DATA_RAW, B777_WIND_LIMITS, MAX_MAN_DATA } from './data/perfData';
 import { DG_DATA, ISOLATION_COLS_FINAL, ISOLATION_MATRIX_FINAL, ERG_DRILLS_FINAL, ERG_LETTERS_LEFT_FINAL, ERG_LETTERS_RIGHT_FINAL, SPECIAL_PAX_DATA } from './data/docsData';
 import { formatNum, formatWeightDisplay, parseWeightInput, interpolateObjArray, interpolateDirectArray, kiasToMach, getHoldSpeed, getManeuverMach, calculateTAS, calculateHeadingAndGS, generateTurnPoints, calculateWindComponentRow } from './utils/flightCalc';
@@ -22,6 +22,381 @@ import { NavlogView } from './components/NavlogView';
 import { TarmacView } from './components/TarmacView'; 
 import { SidView } from './components/SidView'; 
 import { WeatherRadarView } from './components/WeatherRadarView';
+ import { fetchProfiles, renderWaypointPageWide, hourKey } from './utils/skewt';
+
+// ▼ pdf.js は npm バンドルから静的 import する (2026-11-16 App-17)。
+//    従来は cdnjs から都度ロードしていたため、オフラインで起動した
+//    セッションでは LOAD 自体が失敗していた。ワーカーもバンドル内の
+//    アセットを指すため、precache に含まれオフラインで動作する。
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+// =========================================================================
+// SKEW-T ビューア用ページの永続化 (2026-11-15 App-13)
+// 生成した SKEW-T ページ画像 (JPEG data URL × 30枚前後) は localStorage に
+// 入り切らないため、IndexedDB に1件だけ保持し、アプリの再起動・クラッシュ
+// 後も同じフライトであれば NavlogView のビューアで再表示できるようにする。
+// レコードは { identity, savedAt, pages, nightPages }。identity が現在の
+// navlog と一致する場合だけ復元し、他便のページは決して出さない。
+// nightPages は 2026-11-17 App-18 で追加した夜間テーマ版のページ列で、
+// pages と同じ順序・メタデータ、image だけが night JPEG (描画失敗時は
+// null で day にフォールバック)。App-17 以前のレコードには nightPages
+// が無いため、その場合は nightPages = null として復元する (再生成は
+// 強制しない)。
+// =========================================================================
+const SKEWT_IDB_NAME = '7pt-skewt';
+const SKEWT_IDB_STORE = 'pages';
+const SKEWT_IDB_KEY = 'latest';
+
+const skewtIdbOpen = () => new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB unavailable')); return; }
+    const req = indexedDB.open(SKEWT_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(SKEWT_IDB_STORE)) db.createObjectStore(SKEWT_IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+});
+
+const skewtIdbSave = async (record) => {
+    const db = await skewtIdbOpen();
+    try {
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(SKEWT_IDB_STORE, 'readwrite');
+            tx.objectStore(SKEWT_IDB_STORE).put(record, SKEWT_IDB_KEY);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } finally { db.close(); }
+};
+
+const skewtIdbLoad = async () => {
+    const db = await skewtIdbOpen();
+    try {
+        return await new Promise((resolve, reject) => {
+            const req = db.transaction(SKEWT_IDB_STORE, 'readonly').objectStore(SKEWT_IDB_STORE).get(SKEWT_IDB_KEY);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error);
+        });
+    } finally { db.close(); }
+};
+
+const skewtIdbDelete = async () => {
+    const db = await skewtIdbOpen();
+    try {
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(SKEWT_IDB_STORE, 'readwrite');
+            tx.objectStore(SKEWT_IDB_STORE).delete(SKEWT_IDB_KEY);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } finally { db.close(); }
+};
+
+// フライトの同一性キー。パーサが付ける loadId があればそれを使い、無い場合
+// (古いバックアップからの復元等) は NavlogView のバックアップ照合と同じ
+// 便名・出発・到着・日付の組み合わせで代替する。
+const skewtIdentityOf = (nd) => {
+    if (!nd) return null;
+    if (nd.loadId) return 'L' + nd.loadId;
+    if (nd.fNo || nd.depIcao || nd.destIcao || nd.pDate) {
+        return 'F' + [nd.fNo || '', nd.depIcao || '', nd.destIcao || '', nd.pDate || ''].join('|');
+    }
+    return null;
+};
+
+// 復元可否の判定: レコードの identity が現在の navlog の identity と一致し、
+// ページが1枚以上ある場合だけ、その pages を復元する。それ以外は null。
+const skewtRestoreDecision = (record, currentIdentity) => {
+    if (!record || !currentIdentity) return null;
+    if (record.identity !== currentIdentity) return null;
+    if (!Array.isArray(record.pages) || record.pages.length === 0) return null;
+    return record.pages;
+};
+
+// night ページ列の復元 (2026-11-17 App-18): day 側の復元が成立した
+// レコードについて、nightPages が配列で day と同じ枚数の場合だけ返す。
+// 旧レコード (フィールド自体が無い) や不整合な場合は null を返し、
+// ビューアは day 画像にフォールバックする。
+const skewtRestoreNightPages = (record, dayPages) => {
+    if (!record || !Array.isArray(dayPages)) return null;
+    if (!Array.isArray(record.nightPages)) return null;
+    if (record.nightPages.length !== dayPages.length) return null;
+    return record.nightPages;
+};
+
+// =========================================================================
+// GET WX: 気象庁「飛行場時系列予報」の取得と永続化 (2026-11-21 App-22)
+// GET WX で SKEW-T と一緒に、出発・到着空港の時系列予報 Part 1 / Part 2
+// (最大4枚) を取得し、便の identity と一緒に IndexedDB '7pt-wx' へ保存
+// する。機内 (オフライン) でも NavlogView の WX ビューアで保存分を見ら
+// れるようにするため。対象は国内75空港のみ (2026-11-20 に国内129空港
+// 候補を全数 HEAD 確認し、Part1 / Part2 とも 200 だった空港だけ)。
+// 断面図・平面図のフレームは NavlogView 側の Cache Storage
+// ('7pt-wx-img') に任せ、App は 'getwx-preload' イベントで合図だけ出す。
+// =========================================================================
+const WX_TAF_AIRPORTS = new Set([
+    'RJAA', 'RJAF', 'RJAH', 'RJBB', 'RJBD', 'RJBE', 'RJCB', 'RJCC', 'RJCH', 'RJCK',
+    'RJCM', 'RJCN', 'RJCO', 'RJCW', 'RJDB', 'RJDC', 'RJDT', 'RJEB', 'RJEC', 'RJFC',
+    'RJFE', 'RJFF', 'RJFG', 'RJFK', 'RJFM', 'RJFO', 'RJFR', 'RJFS', 'RJFT', 'RJFU',
+    'RJGG', 'RJKA', 'RJKB', 'RJKI', 'RJKN', 'RJNF', 'RJNK', 'RJNS', 'RJNT', 'RJNW',
+    'RJOA', 'RJOB', 'RJOC', 'RJOH', 'RJOI', 'RJOK', 'RJOM', 'RJOO', 'RJOR', 'RJOS',
+    'RJOT', 'RJOW', 'RJOY', 'RJSA', 'RJSC', 'RJSF', 'RJSI', 'RJSK', 'RJSM', 'RJSN',
+    'RJSR', 'RJSS', 'RJSY', 'RJTO', 'RJTT', 'ROAH', 'ROIG', 'ROKJ', 'ROMD', 'ROMY',
+    'RORK', 'RORS', 'RORT', 'RORY', 'ROYN',
+]);
+
+const wxTafUrl = (icao, part) =>
+    `https://www.data.jma.go.jp/airinfo/data/pict/taf/${part === 2 ? 'QMCJ98' : 'QMCD98'}_${icao}.png`;
+
+const WX_IDB_NAME = '7pt-wx';
+const WX_IDB_STORE = 'wx';
+const WX_IDB_KEY = 'latest';
+
+const wxIdbOpen = () => new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB unavailable')); return; }
+    const req = indexedDB.open(WX_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(WX_IDB_STORE)) db.createObjectStore(WX_IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+});
+
+const wxIdbSave = async (record) => {
+    const db = await wxIdbOpen();
+    try {
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(WX_IDB_STORE, 'readwrite');
+            tx.objectStore(WX_IDB_STORE).put(record, WX_IDB_KEY);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } finally { db.close(); }
+};
+
+const wxFetchDataUrl = async (url) => {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    return await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(fr.result);
+        fr.onerror = () => reject(fr.error);
+        fr.readAsDataURL(blob);
+    });
+};
+
+// 路線の端点 (自動選択用、NavlogView.fixed-v27 と同じ表)。東京は RJAA も
+// RJTT と同一視する。
+const WX_ROUTE_ENDPOINTS = {
+    '101': ['RJFF', 'RJCK'], '102': ['RJFF', 'RJEB'], '103': ['RJTT', 'RJCW'],
+    '104': ['RJTT', 'RJCM'], '105': ['RJFF', 'RJTT'], '106': ['RJFK', 'RJTT'],
+    '107': ['ROIG', 'RJTT'], '108': ['ROYN', 'RJOT'], '109': ['ROYN', 'RJFF'],
+};
+const WX_LONS = [
+    { type: '150', lon: 145.0 }, { type: '151', lon: 142.5 }, { type: '152', lon: 140.0 },
+    { type: '153', lon: 137.5 }, { type: '154', lon: 135.0 }, { type: '155', lon: 132.5 },
+    { type: '156', lon: 130.0 }, { type: '157', lon: 127.5 }, { type: '158', lon: 125.0 },
+    { type: '159', lon: 122.5 },
+];
+
+// 断面・平面の自動選択 (NavlogView 側の自動選択と同じ規則)
+const wxAutoSelections = (nd) => {
+    const norm = (c) => (c === 'RJAA' ? 'RJTT' : c);
+    const dep = norm(nd.depIcao || ''), dest = norm(nd.destIcao || '');
+    let routeType = '199';
+    for (const [type, ends] of Object.entries(WX_ROUTE_ENDPOINTS)) {
+        if ((dep === ends[0] && dest === ends[1]) || (dep === ends[1] && dest === ends[0])) { routeType = type; break; }
+    }
+    let lonType = '152';
+    const coords = (typeof ICAO_COORDS !== 'undefined' && ICAO_COORDS) ? ICAO_COORDS : null;
+    const dc = coords ? coords[nd.depIcao] : null;
+    const ac = coords ? coords[nd.destIcao] : null;
+    if (dc && ac) {
+        const mid = (dc.lon + ac.lon) / 2;
+        let bestDiff = Infinity;
+        for (const l of WX_LONS) { const d = Math.abs(l.lon - mid); if (d < bestDiff) { bestDiff = d; lonType = l.type; } }
+    }
+    let flCode = 39, maxFl = 0;
+    for (const r of (nd.newPlan || [])) {
+        const m = String(r.plnAlt || '').match(/(\d{2,3})/);
+        if (m) { const v = parseInt(m[1], 10); if (v > maxFl) maxFl = v; }
+    }
+    if (maxFl) {
+        let c = Math.round(maxFl / 10);
+        if (c % 2 === 0) c = c >= 45 ? c - 1 : c + 1;
+        flCode = Math.max(5, Math.min(45, c));
+    }
+    return { routeType, lonType, flCode };
+};
+
+// フレームURLの構築 (NavlogView.fixed-v27 の wxBuildFrames と同じ規則)
+const wxFrameUrls = (kind, code) => {
+    const pad = (n) => String(n).padStart(2, '0');
+    const hourStr = (ms) => { const d = new Date(ms); return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}${pad(d.getUTCHours())}`; };
+    const now = Date.now();
+    const anlDate = new Date(now - 35 * 60000);
+    anlDate.setUTCMinutes(0, 0, 0);
+    const anlBase = anlDate.getTime();
+    const frames = [];
+    for (let d = 5; d >= 0; d--) {
+        const t = anlBase - d * 3600000;
+        const url = kind === 'lc'
+            ? `https://www.data.jma.go.jp/airinfo/data/pict/maiji/WANLC${code}_RJTD_${hourStr(t)}0000.PNG`
+            : `https://www.data.jma.go.jp/airinfo/data/pict/maiji/WANLF1${pad(code)}_RJTD_${hourStr(t)}0000.PNG`;
+        frames.push({ url, validMs: t, kind: 'anl' });
+    }
+    const initDate = new Date(now - 95 * 60000);
+    initDate.setUTCHours(Math.floor(initDate.getUTCHours() / 3) * 3, 0, 0, 0);
+    const init = initDate.getTime();
+    let startFt = Math.round((anlBase + 3600000 - init) / 3600000);
+    if (startFt < 1) startFt = 1;
+    const lastFt = Math.min(startFt + 5, 10);
+    for (let ft = startFt; ft <= lastFt; ft++) {
+        const t = init + ft * 3600000;
+        const url = kind === 'lc'
+            ? `https://www3.metair.go.jp/pict/anl/multi/cslfm/WANLC22${String(code).slice(-2)}-${pad(ft)}_RJTD_${hourStr(init)}0000.png`
+            : `https://www3.metair.go.jp/pict/anl/simpllfm/WANLFL2${pad(code)}-${pad(ft)}_RJTD_${hourStr(init)}0000.png`;
+        frames.push({ url, validMs: t, kind: 'fcst' });
+    }
+    return frames;
+};
+
+// SW キャッシュ向けの先読み (2026-11-21 App-24): <img> として読み込むと
+// Service Worker の runtime cache に載る。読み込みの完了 (load / error /
+// 20秒タイムアウト) まで待ち、成功したかどうかを返す。
+const wxPreloadImage = (url) => new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => { if (!done) { done = true; resolve(ok); } };
+    try {
+        const img = new Image();
+        img.onload = () => finish(true);
+        img.onerror = () => finish(false);
+        img.src = url;
+    } catch (e) { finish(false); }
+    setTimeout(() => finish(false), 20000);
+});
+
+// GET WX 用の全フレーム先読み: 路線断面は全種 (199・101〜109)、経度断面と
+// 平面図は自動選択分。同時6枚ずつ流し、全て終わるまで待つ。成功枚数を返す。
+const WX_ALL_ROUTE_TYPES = ['199', '101', '102', '103', '104', '105', '106', '107', '108', '109'];
+const wxPreloadAllFrames = async (nd) => {
+    const sel = wxAutoSelections(nd);
+    const urls = [];
+    const seen = new Set();
+    const push = (kind, code) => {
+        for (const f of wxFrameUrls(kind, code)) {
+            if (!seen.has(f.url)) { seen.add(f.url); urls.push(f.url); }
+        }
+    };
+    for (const t of WX_ALL_ROUTE_TYPES) push('lc', t);
+    push('lc', sel.lonType);
+    push('lf', sel.flCode);
+    let ok = 0;
+    for (let i = 0; i < urls.length; i += 6) {
+        const batch = urls.slice(i, i + 6);
+        const rs = await Promise.all(batch.map((u) => wxPreloadImage(u)));
+        ok += rs.filter(Boolean).length;
+    }
+    return ok;
+};
+
+// metair (CORS ヘッダーなし) の画像を no-cors で読み、本文が取り出せた
+// 場合だけ PNG の dataURL にする。ブラウザによっては opaque 応答の本文
+// を読めず、その場合は例外にして呼び出し側で欠落扱いにする。
+const wxFetchOpaqueDataUrl = async (url) => {
+    const res = await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength < 5000) throw new Error('opaque body unavailable');
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return 'data:image/png;base64,' + btoa(bin);
+};
+
+// GET WX の保存一式: 時系列 (出発・到着 x Part 1/2)、解説図3枚
+// (FBJP・空域・福岡FIR)、断面/平面フレーム (自動選択の3セット分)。
+// 失敗した画像は黙って欠落させ、保存できた件数を返す。
+const wxFetchAndSaveAll = async (identity, nd) => {
+    const targets = [];
+    for (const icao of [nd.depIcao, nd.destIcao]) {
+        if (icao && WX_TAF_AIRPORTS.has(icao) && !targets.includes(icao)) targets.push(icao);
+    }
+    const taf = {};
+    let tafCount = 0;
+    for (const icao of targets) {
+        const entry = {};
+        for (const part of [1, 2]) {
+            try {
+                entry[part === 1 ? 'p1' : 'p2'] = await wxFetchDataUrl(wxTafUrl(icao, part));
+                tafCount++;
+            } catch (e) { console.error('WX TAF fetch failed', icao, part, e); }
+        }
+        if (entry.p1 || entry.p2) taf[icao] = entry;
+    }
+
+    const charts3 = {};
+    let chartCount = 0;
+    const chartDefs = [
+        ['fbjp', 'https://www.data.jma.go.jp/airinfo/data/pict/fbjp/fbjp.png'],
+        ['airspace', 'https://www.data.jma.go.jp/airinfo/data/pict/ajpn_cmnt/qyya82.png'],
+        ['fir', 'https://www.data.jma.go.jp/airinfo/data/pict/ajpn_cmnt/qyya83.png'],
+    ];
+    await Promise.all(chartDefs.map(async ([key, url]) => {
+        try { charts3[key] = await wxFetchDataUrl(url); chartCount++; }
+        catch (e) { console.error('WX chart fetch failed', key, e); }
+    }));
+
+    const sel = wxAutoSelections(nd);
+    const frames = {};
+    let frameCount = 0;
+    const sets = [['route', 'lc', sel.routeType], ['lon', 'lc', sel.lonType], ['lf', 'lf', sel.flCode]];
+    await Promise.all(sets.map(async ([key, kind, code]) => {
+        const imgs = {};
+        await Promise.all(wxFrameUrls(kind, code).map(async (f) => {
+            try {
+                imgs[f.validMs] = f.kind === 'anl' ? await wxFetchDataUrl(f.url) : await wxFetchOpaqueDataUrl(f.url);
+                frameCount++;
+            } catch (e) { /* 欠落したフレームはビューア側でオンライン表示にフォールバック */ }
+        }));
+        frames[key] = { code, imgs };
+    }));
+
+    if (identity && (tafCount + chartCount + frameCount) > 0) {
+        try { await wxIdbSave({ identity, savedAt: Date.now(), taf, charts3, frames }); }
+        catch (e) { console.error('WX IndexedDB save failed', e); }
+    }
+    return { tafCount, chartCount, frameCount };
+};
+
+// SKEW-T ページ列への航路順挿入 (2026-11-15 App-14): 追加生成した1ページを
+// ctme (離陸後経過分) の昇順になる位置へ差し込む。出発ページ (kind
+// 'departure') は常に先頭、到着ページ (kind 'arrival') は常に末尾に残す。
+// 既存ページに ctme が無い場合 (App-13 以前の復元レコード) は順序を判定
+// できないため、到着ページの直前 (無ければ末尾) に入れる。
+const skewtInsertPageInRouteOrder = (pages, page) => {
+    const list = Array.isArray(pages) ? pages.slice() : [];
+    const key = Number(page && page.ctme);
+    let insertAt = list.length;
+    for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (p.kind === 'arrival') { insertAt = i; break; }
+        if (p.kind === 'departure') continue;
+        const k = Number(p.ctme);
+        if (Number.isFinite(key) && Number.isFinite(k) && key < k) { insertAt = i; break; }
+    }
+    list.splice(insertAt, 0, page);
+    return list;
+};
+
 
 import TOLView from './components/TOLView';
 
@@ -98,6 +473,111 @@ const getDistanceNM = (lat1, lon1, lat2, lon2) => {
   return R * c;
 };
 
+// SKEW-T 遅延入力 (分) の解釈 (確認ダイアログ用): 空欄・不正値は 0、
+// 範囲は -120 (早発2時間) 〜 +720 (遅延12時間) に丸める。
+const parseSkewTDelayMin = (value) => {
+  const n = parseInt(value, 10);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-120, Math.min(720, n));
+};
+
+// GET WX 確認ダイアログ (2026-11-21 App-22 で SkewTDelayDialog を拡張):
+// 旧 SKEW-T 作成確認ダイアログに、取得内容の選択を足したもの。SKEW-T の
+// 遅延入力 (開くたびに 0 から、チップ付き) は従来通りで、その上に
+// 「SKEW-T を作成」「気象図を取得 (時系列・断面)」のチェックを置く。
+// 気象図だけの再取得 (SKEW-T は作り直さない) もここから選べる。
+// 確定時は onConfirm({ delayMin, includeSkewt, includeWx }) を渡す。
+// 閉じるのは × ボタンと「キャンセル」のみ (LoadDataModal と同じ)。
+const GetWxDialog = ({ isOpen, onClose, onConfirm, stdHours, stdMins, taxiOutMins, depTimeLabel }) => {
+    const [text, setText] = useState('');
+    const [includeSkewt, setIncludeSkewt] = useState(true);
+    const [includeWx, setIncludeWx] = useState(true);
+    useEffect(() => { if (isOpen) { setText(''); setIncludeSkewt(true); setIncludeWx(true); } }, [isOpen]);
+    if (!isOpen) return null;
+
+    const delayMin = parseSkewTDelayMin(text);
+    const fmtHM = (totalMin) => {
+        const m = ((totalMin % 1440) + 1440) % 1440;
+        return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}Z`;
+    };
+    const baseDepMin = (Number(stdHours) || 0) * 60 + (Number(stdMins) || 0) + (Number(taxiOutMins) || 0);
+    const summaryText = delayMin === 0
+        ? '遅延なし（NAVLOGのETO通り）で計算します'
+        : `全地点のETOを ${delayMin > 0 ? '+' : ''}${delayMin}分 ずらして計算します`;
+    const depText = `離陸基準（${depTimeLabel || 'STD'} + TAXI OUT）: ${fmtHM(baseDepMin)}${delayMin !== 0 ? ` → ${fmtHM(baseDepMin + delayMin)}` : ''}`;
+    const chips = [0, 30, 60, 90, 120];
+    const canRun = includeSkewt || includeWx;
+    const checkRow = (checked, onChange, label, sub) => (
+        <label className="flex items-start gap-2.5 bg-slate-900/60 border border-slate-700 rounded-lg px-3 py-2 cursor-pointer">
+            <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-teal-500 shrink-0" />
+            <span className="flex flex-col">
+                <span className="text-sm font-bold text-slate-100 leading-tight">{label}</span>
+                <span className="text-[10px] text-slate-400 leading-tight mt-0.5">{sub}</span>
+            </span>
+        </label>
+    );
+
+    return (
+        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+            <div className="bg-slate-800 border border-slate-600 rounded-xl p-4 max-w-sm w-full shadow-2xl flex flex-col">
+                <div className="flex justify-between items-center border-b border-slate-700 pb-2 mb-4">
+                    <h3 className="text-white font-bold flex items-center gap-2">
+                        <SafeIcon name="CloudRain" className="w-5 h-5 text-teal-400" />
+                        GET WX
+                    </h3>
+                    <button onClick={onClose} className="text-slate-400 hover:text-white font-bold text-xl leading-none">&times;</button>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                    {checkRow(includeSkewt, setIncludeSkewt, 'SKEW-T を作成', '全地点の SKEW-T を ETO 基準で生成します')}
+                    {checkRow(includeWx, setIncludeWx, '気象図を取得', '出発・到着の時系列予報と、断面図・平面図のフレームを保存します（オフラインでも見られます）')}
+                </div>
+
+                <div className={`flex flex-col gap-2 mt-4 ${includeSkewt ? '' : 'opacity-40 pointer-events-none'}`}>
+                    <label className="text-xs font-bold text-slate-300">出発遅延（分）— SKEW-T 用</label>
+                    <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={text}
+                        onChange={(e) => setText(e.target.value.replace(/[^0-9-]/g, ''))}
+                        className="w-full bg-slate-900 border border-slate-600 rounded-lg p-2 text-white text-center font-mono font-bold text-lg focus:outline-none focus:border-teal-400 transition-colors"
+                    />
+                    <span className="text-[10px] text-slate-400">マイナス値で早発（例: -30）。空欄は 0 分。範囲は -120〜+720 分に丸められます</span>
+                    <div className="flex gap-1.5">
+                        {chips.map((v) => (
+                            <button
+                                key={v}
+                                onClick={() => setText(v === 0 ? '' : String(v))}
+                                className={`flex-1 py-1.5 rounded-lg border text-xs font-bold transition-colors ${delayMin === v ? 'bg-teal-600 border-teal-400 text-white' : 'bg-slate-700 border-slate-600 text-slate-300 hover:bg-slate-600'}`}
+                            >
+                                {v === 0 ? '0' : `+${v}`}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+
+                <div className="bg-slate-900/60 border border-slate-700 rounded-lg px-3 py-2 mt-4 flex flex-col gap-0.5">
+                    <span className="text-xs text-teal-300 font-bold">{summaryText}</span>
+                    <span className="text-[11px] text-slate-400 font-mono">{depText}</span>
+                </div>
+
+                <div className="flex gap-2 mt-4">
+                    <button onClick={onClose} className="flex-1 bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold py-2.5 rounded-lg transition-colors">
+                        キャンセル
+                    </button>
+                    <button onClick={() => canRun && onConfirm({ delayMin, includeSkewt, includeWx })} disabled={!canRun} className="flex-1 bg-teal-600 hover:bg-teal-500 disabled:bg-teal-900 disabled:opacity-60 text-white font-bold py-2.5 rounded-lg flex items-center justify-center gap-2 transition-colors shadow-lg">
+                        <SafeIcon name="CloudRain" className="w-4 h-4" />
+                        取得
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+
 const LoadDataModal = ({ isOpen, onClose, onFileClick, onPaste, isParsing }) => {
     const [text, setText] = useState("");
     if (!isOpen) return null;
@@ -151,7 +631,8 @@ export default function App() {
   const [isDrmModalOpen, setIsDrmModalOpen] = useState(false); 
   const [isSmartCatModalOpen, setIsSmartCatModalOpen] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
-  const [isLoadModalOpen, setIsLoadModalOpen] = useState(false); 
+  const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
+  const [isSkewTDialogOpen, setIsSkewTDialogOpen] = useState(false); 
   const [showSetupBanner, setShowSetupBanner] = useState(false);
   const [showQR, setShowQR] = useState(false);
 
@@ -159,6 +640,21 @@ export default function App() {
   const [isParsingPdf, setIsParsingPdf] = useState(false);
   const [navlogData, setNavlogData] = useState(null);
   const [skewTProgress, setSkewTProgress] = useState(null);
+  // SKEW-T ビューア用ページ { identity, pages, nightPages, fresh }
+  // (2026-11-15 App-13、nightPages は 2026-11-17 App-18 で追加)。
+  // pages は生成順の { name, etoLabel, kind, image } 配列。nightPages は
+  // 同じ順序・メタデータで image が夜間テーマ JPEG の並行配列 (無い
+  // 場合は null)。NavlogView へは identity が現在の navlog と一致する
+  // 場合だけ渡す。
+  const [skewtPagesData, setSkewtPagesData] = useState(null);
+  // skewtPagesData の ref ミラー (追加生成の非同期完了時に最新のページ列と
+  // identity を参照するため) と、バッチ/単地点生成の相互排他ガード
+  // (2026-11-15 App-14)。
+  const skewtPagesRef = useRef({ identity: null, pages: null, nightPages: null });
+  const skewtBusyRef = useRef(false);
+  // SKEW-T の遅延入力はボタン押下時の確認ダイアログ (GetWxDialog) に
+  // 移した (2026-11-13 UX変更)。遅延 state はダイアログ内に閉じて開くたび
+  // 0 から始めるため、App 側での保持や新規読込時リセットは不要になった。
 
   const getSavedState = (key, defaultValue) => {
     try {
@@ -210,8 +706,26 @@ export default function App() {
   const [globalEtops207, setGlobalEtops207] = useState(() => getSavedState('globalEtops207', false));
 
   useEffect(() => {
-    // Only attempt update if the browser is online and service workers are supported
-    if (navigator.onLine && 'serviceWorker' in navigator) {
+    // --- PWA update checks: launch check + once-a-day periodic check ---
+    // The launch check (runUpdateCheck on mount) is the original behaviour
+    // and always runs. On top of that, a daily gate keeps re-checks to at
+    // most once every 24 h while the app stays open: the gate stores the
+    // last check time in localStorage and is re-evaluated when the app
+    // becomes visible again and on an hourly interval tick. Deciding from
+    // the stored timestamp (not from counting timer firings) keeps the
+    // 24 h spacing correct even when iOS throttles/suspends timers.
+    if (!('serviceWorker' in navigator)) return;
+
+    const LAST_CHECK_KEY = 'pwaLastUpdateCheck';
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    const runUpdateCheck = () => {
+        // Only attempt update if the browser is online. When offline the
+        // timestamp is NOT stamped, so the next trigger retries the check.
+        if (!navigator.onLine) return;
+        // Stamp the time whenever a check actually runs (even if no
+        // update is found): the gate limits check frequency, not updates.
+        try { localStorage.setItem(LAST_CHECK_KEY, String(Date.now())); } catch (e) {}
         navigator.serviceWorker.getRegistrations().then(registrations => {
             for (let registration of registrations) {
                 registration.update().then(() => {
@@ -234,15 +748,65 @@ export default function App() {
                 };
             }
         });
+    };
 
-        let refreshing = false;
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (!refreshing) {
-                refreshing = true;
-                window.location.reload();
-            }
-        });
-    }
+    const isDailyCheckDue = () => {
+        let last = 0;
+        try { last = parseInt(localStorage.getItem(LAST_CHECK_KEY) || '0', 10) || 0; } catch (e) {}
+        return Date.now() - last >= DAY_MS;
+    };
+
+    const runDailyCheckIfDue = () => {
+        if (isDailyCheckDue()) runUpdateCheck();
+    };
+
+    // 1) Launch check: unchanged, always runs on mount (and stamps).
+    runUpdateCheck();
+
+    // Reload once when a new service worker takes control.
+    // ▼ オフライン対策 (2026-11-15 App-16, NH8402 実運航で発生したロックアウトへの対応):
+    //    従来は controllerchange で無条件にリロードしていたため、機内 (完全オフライン) で
+    //    新 SW が制御を引き継ぐと、ナビゲーションを取り直しに行って Safari の
+    //    「インターネットに接続されていません」画面に落ち、再起動しても復帰できなかった。
+    //    オフライン時はリロードせず、"online" イベント (または次回起動。新 SW は既に
+    //    コントローラになっている) へ延期する。あわせて sessionStorage のワンショット
+    //    ガードで、同一セッション中に自動リロードが繰り返し走らないようにする。
+    let refreshing = false;
+    const SW_RELOAD_GUARD_KEY = 'pwaSwAutoReloadGuard';
+    const reloadForUpdate = () => {
+        if (refreshing) return;
+        try {
+            if (sessionStorage.getItem(SW_RELOAD_GUARD_KEY)) return; // このセッションで既に1回実行済み
+            sessionStorage.setItem(SW_RELOAD_GUARD_KEY, String(Date.now()));
+        } catch (e) {}
+        refreshing = true;
+        window.location.reload();
+    };
+    const onControllerChange = () => {
+        if (navigator.onLine) {
+            reloadForUpdate();
+        } else {
+            const onOnline = () => {
+                window.removeEventListener('online', onOnline);
+                reloadForUpdate();
+            };
+            window.addEventListener('online', onOnline);
+        }
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
+    // 2) Daily-check triggers while the app stays open.
+    const onVisibilityChange = () => {
+        if (document.visibilityState === 'visible') runDailyCheckIfDue();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const intervalId = setInterval(runDailyCheckIfDue, 60 * 60 * 1000);
+
+    return () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        clearInterval(intervalId);
+        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -263,6 +827,46 @@ export default function App() {
       } catch(e) {}
     }
   }, []);
+
+  // SKEW-T ページの復元 (2026-11-15 App-13): navlog が切り替わるたびに、
+  // その便の identity と一致する IndexedDB レコードがあればビューア用
+  // ページを state に戻す。一致しなければ null にして前便のページを残さ
+  // ない。レコード自体は消さず、次に生成した時点で上書きされる ( ＝不一致
+  // のレコードは「無視して残す」方針)。生成直後の新鮮な state (fresh) は
+  // 復元読み込みで上書きしない。
+  useEffect(() => {
+    const identity = skewtIdentityOf(navlogData);
+    // ref ミラーを現在の identity に即時同期する (2026-11-15 App-14): 便が
+    // 切り替わったら旧ページを即座に無効化し、追加生成の完了時チェックで
+    // 別便のページ列への誤挿入を防ぐ。同一便なら保持中のページはそのまま。
+    skewtPagesRef.current = (identity && skewtPagesRef.current && skewtPagesRef.current.identity === identity)
+        ? skewtPagesRef.current
+        : { identity: identity || null, pages: null, nightPages: null };
+    if (!identity) {
+        setSkewtPagesData(null);
+        return;
+    }
+    let cancelled = false;
+    skewtIdbLoad().then((record) => {
+        if (cancelled) return;
+        const pages = skewtRestoreDecision(record, identity);
+        const nightPages = pages ? skewtRestoreNightPages(record, pages) : null;
+        setSkewtPagesData((prev) => {
+            const next = (prev && prev.identity === identity && prev.fresh) ? prev : (pages ? { identity, pages, nightPages } : null); // 生成済みを優先
+            skewtPagesRef.current = next ? { identity: next.identity, pages: next.pages, nightPages: next.nightPages || null } : { identity, pages: null, nightPages: null };
+            return next;
+        });
+    }).catch(() => {
+        if (!cancelled) {
+            setSkewtPagesData((prev) => {
+                const next = (prev && prev.identity === identity) ? prev : null;
+                skewtPagesRef.current = next ? { identity: next.identity, pages: next.pages, nightPages: next.nightPages || null } : { identity, pages: null, nightPages: null };
+                return next;
+            });
+        }
+    });
+    return () => { cancelled = true; };
+  }, [navlogData]);
 
   useEffect(() => {
     try {
@@ -502,16 +1106,39 @@ export default function App() {
       fltTimeM = parseInt(ftMatch[2], 10);
     }
 
+    // 改訂版 CFP (遅延等で再計算された便) では STD/STA が ETD/ETA に
+    // 置き換わる (2026-11-28、ANA0270/03 の実物で確認: ヘッダー行が
+    // 「ETD 1113Z/2013L ETA 1253Z/2153L」になる)。STD/STA が無い場合に
+    // 限り ETD/ETA を同じ格納先に読み、ラベルを depTimeLabel/staTimeLabel
+    // で返す。ETD/ETA 側は本文中の他の ETD 表記 (「FD DATA BASED ON …
+    // FOR ETD 271055Z」や「ETD 11:13UTC」等) を拾わないよう、ヘッダー行
+    // 特有の「HHMMZ/HHMML」形式に限定する。
+    let depTimeLabel = 'STD';
+    let staTimeLabel = 'STA';
     const stdMatch = text.match(/STD\s+(\d{2})\.?(\d{2})/i);
     if (stdMatch) {
       stdH = parseInt(stdMatch[1], 10);
       stdM = parseInt(stdMatch[2], 10);
+    } else {
+      const etdMatch = text.match(/ETD\s+(\d{2})(\d{2})Z\/\d{4}L/i);
+      if (etdMatch) {
+        stdH = parseInt(etdMatch[1], 10);
+        stdM = parseInt(etdMatch[2], 10);
+        depTimeLabel = 'ETD';
+      }
     }
 
     const staMatch = text.match(/STA\s+(\d{2})(\d{2})Z/i) || text.match(/STA\s+(\d{2})\.?(\d{2})/i);
     if (staMatch) {
       staH = parseInt(staMatch[1], 10);
       staM = parseInt(staMatch[2], 10);
+    } else {
+      const etaMatch = text.match(/ETA\s+(\d{2})(\d{2})Z\/\d{4}L/i);
+      if (etaMatch) {
+        staH = parseInt(etaMatch[1], 10);
+        staM = parseInt(etaMatch[2], 10);
+        staTimeLabel = 'ETA';
+      }
     }
 
     const taxiRegex = /(?:AVG|TAXI|OUT|CONX)[\s\S]*?(\d+)\/(\d+)MIN\s*AVG:\s*(\d+)\/(\d+)MIN/i;
@@ -609,6 +1236,12 @@ export default function App() {
         }
     }
 
+    // ▼ ISA DEV の括弧表記を正規化 (2026-11-15 App-16): CFP の偏差列は "( 3)" / "(- 5)" の
+    //    ように括弧内に空白を含む形で印刷される。従来の /\(\s+/ 除去だけでは負値 "(- 5)" が
+    //    "(-" と "5)" の2トークンに割れ、下の括弧パース正規表現に一致せず、負の ISA DEV が
+    //    全て欠落して isaDev=0 になっていた。数値括弧だけを "(符号+数字)" へ畳んでから分割する。
+    //    数字が1〜2桁で閉じ括弧が続く形に限定するため、(KORD) や (4751) 等の他表記には触れない。
+    cleanTextForWp = cleanTextForWp.replace(/\(\s*([PM+-]?)\s*(\d{1,2})\s*\)/gi, '($1$2)');
     cleanTextForWp = cleanTextForWp.replace(/\(\s+/g, '(');
     const tokens = cleanTextForWp.split(/\s+/);
     
@@ -690,7 +1323,9 @@ export default function App() {
         let isaBrackMatch = token.match(/^\(\s*([PM+-]?\d{1,2})\s*\)$/i);
         if (isaBrackMatch) {
             let valStr = isaBrackMatch[1].toUpperCase();
-            let num = parseInt(valStr.replace(/[PM+]/g, ''), 10);
+            // 符号は下の1回だけ適用する (従来は "-" を残したまま parseInt し、
+            // 既に負になった値を再度反転して正に化けていた) (2026-11-15 App-16)
+            let num = parseInt(valStr.replace(/[PM+-]/g, ''), 10);
             if (valStr.includes('-') || valStr.includes('M')) num = -num;
             if (!isNaN(num) && num >= -40 && num <= 40) {
               pendingIsa = num;
@@ -805,6 +1440,29 @@ export default function App() {
         }
     }
 
+    // ▼ CFP改ページ由来の「空港名ダブり行」を除去 (2026-11-15 App-15)
+    //    改ページ位置では、寸断されたWaypoint行の後半 (CTME・座標・FOB等) の後に
+    //    次ページの見出し「ANA0215//14 RJTT - LFPG …」が割り込む。見出しの空港
+    //    コードは本物の空港行を拾うため ignoreList から外してあるので、そのまま
+    //    Waypointとして push され、寸断行の座標・CTMEを複写したダブり行になる
+    //    (本来の所有者は見出しの直後に行頭から再印刷される)。この行は
+    //    NavlogViewの一覧・DIST CHECK、RDRのルート線 (名前が ICAO_COORDS で
+    //    空港座標に解決される)、SKEW-Tの地点選定の全てを汚染するため、ここで除く。
+    //    条件は保守的に限定する: 出発/到着と同名でも先頭行・末尾行ではなく
+    //    (本物の出発/到着行は常に保持)、dist=0 で、隣接行のどちらかと
+    //    latLon・ctme が完全一致する行のみをダブりとみなす。
+    //    ダブり行は dist=0 かつ ctme が隣接行と同値のため、除去しても
+    //    距離の累計・ETO の連続性には影響しない。
+    if (newPlan.length > 2) {
+        newPlan = newPlan.filter((row, idx) => {
+            if (idx === 0 || idx === newPlan.length - 1) return true;
+            if (row.wp !== depIcao && row.wp !== destIcao) return true;
+            if (!row.latLon || row.dist !== 0) return true;
+            const dupOf = (nb) => !!nb && nb.latLon === row.latLon && nb.ctme === row.ctme;
+            return !(dupOf(newPlan[idx - 1]) || dupOf(newPlan[idx + 1]));
+        });
+    }
+
     if (!alt) {
         const toc = newPlan.find(wp => wp.plnAlt);
         if (toc && toc.plnAlt) alt = parseInt(toc.plnAlt.replace('FL', ''), 10) * 100;
@@ -875,7 +1533,7 @@ export default function App() {
 
     return { 
         newPlan, fNo, flightIdRaw, flightId: flightIdRaw, rInfo, depIcao, destIcao, dest: destIcao, pReg, pPzfw, pTaxiOut, pTaxiIn, pDate, 
-        ptow, pldw, alt, isa, toElev, ldElev, fltTimeH, fltTimeM, stdH, stdM, staH, staM, pCrewCount,
+        ptow, pldw, alt, isa, toElev, ldElev, fltTimeH, fltTimeM, stdH, stdM, staH, staM, depTimeLabel, staTimeLabel, pCrewCount,
         fullRouteStr, route: fullRouteStr, etopsAltns: extractedEtopsAltns, isEtops207, loadId: Date.now(), parsedEtopsInfo,
         isTaxiFallback, eetList
     };
@@ -890,19 +1548,12 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = async (event) => {
       try {
-        if (!window.pdfjsLib) {
-          const script = document.createElement('script');
-          script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-          await new Promise(res => { script.onload = res; document.head.appendChild(script); });
-          window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-        }
-        
         // ★データ所有権(Detached ArrayBuffer)が奪われないように完全に分離(slice)する
         const buffer = event.target.result;
         const pdfJsArray = new Uint8Array(buffer.slice(0));
         const exportArray = new Uint8Array(buffer.slice(0));
         
-        const pdf = await window.pdfjsLib.getDocument(pdfJsArray).promise;
+        const pdf = await pdfjsLib.getDocument(pdfJsArray).promise;
         
         let fullText = "";
         let textPositions = []; 
@@ -952,35 +1603,156 @@ export default function App() {
     };
     reader.readAsArrayBuffer(file);
   };
+  
+  // ---- SKEW-T 共通ヘルパー (2026-11-15 App-14) ---------------------------
+  // ETO の基準時刻・表示フォーマッタ・白紙判定は、もともとバッチハンドラ
+  // (handleGenerateSkewTPdf) の中にあった定義をそのままコンポーネント
+  // 直下へ切り出したもの。単地点の追加生成 (handleRequestSkewtPoint) と
+  // 共用するための移動で、計算式・出力は従来と同一 (バッチの生成結果は
+  // 変わらない)。
+  const SKEWT_MONTHS = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+  const SKEWT_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  // ETO の基準時刻 (ミリ秒): フライト日は NAVLOG 解析結果の pDate
+  // ("02NOV26" = DDMMMYY) から取る。取れない場合は今日 (UTC) で代替する
+  // (STD は Z 表示として扱う)。STD + taxi-out = 離陸時刻に遅延 (分) を加える。
+  // 出発遅延を反映すると全地点の ETO が同じだけずれる (出発空港ページは
+  // ctme = 0 なので離陸時刻そのものがずれる)。
+  const computeSkewtBaseMs = (delayMin) => {
+    let baseMs = null;
+    const dm = /^(\d{2})([A-Z]{3})(\d{2})$/i.exec((navlogData.pDate || '').trim());
+    if (dm && SKEWT_MONTHS[dm[2].toUpperCase()] !== undefined) {
+        baseMs = Date.UTC(2000 + Number(dm[3]), SKEWT_MONTHS[dm[2].toUpperCase()], Number(dm[1]), stdHours, stdMins);
+    } else {
+        const today = new Date();
+        baseMs = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), stdHours, stdMins);
+    }
+    baseMs += (Number(taxiOutMins) || 0) * 60000; // STD + taxi-out = 離陸時刻
+    baseMs += (Number(delayMin) || 0) * 60000; // 出発遅延を反映
+    return baseMs;
+  };
+  const fmtLat = (lat) => `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'}`;
+  const fmtLon = (lon) => `${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'W'}`;
+  const fmtValid = (date) =>
+    `valid ${String(date.getUTCHours()).padStart(2, '0')}z ${String(date.getUTCDate()).padStart(2, '0')} ${SKEWT_MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+  const fmtEto = (date) =>
+    `${String(date.getUTCDate()).padStart(2, '0')} ${SKEWT_MONTH_NAMES[date.getUTCMonth()]} ${String(date.getUTCHours()).padStart(2, '0')}:${String(date.getUTCMinutes()).padStart(2, '0')}Z`;
+  // 描画済みキャンバスが (ほぼ) 白紙かどうかを粗いサンプリングで判定する。
+  // 通常のページは非白ピクセルが約4%あるため、0.3%未満を白紙とみなす。
+  const isBlankPageCanvas = (cv) => {
+    try {
+        const data = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+        let n = 0, ink = 0;
+        for (let y = 0; y < cv.height; y += 8) {
+            const rowStart = y * cv.width * 4;
+            for (let x = 0; x < cv.width; x += 8) {
+                const i = rowStart + x * 4;
+                n++;
+                if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) ink++;
+            }
+        }
+        return n === 0 || (ink / n) < 0.003;
+    } catch (e) {
+        return false; // 判定できない場合はページを出す側に倒す
+    }
+  };
 
-  // Skew-T PDF生成関数
-  const handleGenerateSkewTPdf = async () => {
+  // ---- GET WX: 気象図の取得 (2026-11-21 App-22) -------------------------
+  // 時系列予報 (出発・到着 x Part 1/2) を取得して '7pt-wx' に保存し、
+  // NavlogView へ断面・平面フレームのキャッシュを促すイベントを出す。
+  // SKEW-T 生成の成否とは独立に動き、失敗しても例外は外へ出さない。
+  const runGetWxFetch = async () => {
+    const identity = skewtIdentityOf(navlogData);
+    let counts = { tafCount: 0, chartCount: 0, frameCount: 0 };
+    try {
+        counts = await wxFetchAndSaveAll(identity, navlogData);
+    } catch (e) { console.error('GET WX fetch failed', e); }
+    window.dispatchEvent(new CustomEvent('getwx-preload'));
+    // 先読みの完了まで待つ (2026-11-21 App-24)。トーストが出た時点で
+    // SW キャッシュへの読み込みも終わっている、が分かるようにするため。
+    let preloadOk = 0;
+    try { preloadOk = await wxPreloadAllFrames(navlogData); } catch (e) { console.error('GET WX preload failed', e); }
+    const total = counts.tafCount + counts.chartCount + counts.frameCount;
+    window.dispatchEvent(new CustomEvent('show-toast', { detail: total > 0
+        ? `気象図を取得しました（時系列 ${counts.tafCount}枚・解説図 ${counts.chartCount}枚・断面/平面 ${counts.frameCount}フレーム・先読み ${preloadOk}枚）`
+        : '気象図の取得に失敗しました。通信環境を確認してください。' }));
+    return counts;
+  };
+
+  const handleGenerateSkewTPdf = async (delayMinArg = 0, optsArg = null) => {
     if (!navlogData || !navlogData.newPlan || navlogData.newPlan.length === 0) {
         window.dispatchEvent(new CustomEvent('show-toast', { detail: '先にNAVLOGを読み込んでください' }));
         return;
     }
 
     if (skewTProgress !== null) return; // 処理中はブロック
+    if (skewtBusyRef.current) return; // 単地点の追加生成中もブロック (相互排他、2026-11-15 App-14)
+    skewtBusyRef.current = true;
+
+    // 出発遅延 (分): 確認ダイアログで確定した値を引数で受け取る。
+    // ダイアログ側で解釈済みだが、範囲外・不正値はここでも丸める。
+    const delayMin = Number.isFinite(delayMinArg) ? Math.max(-120, Math.min(720, Math.trunc(delayMinArg))) : 0;
+
+    // GET WX の取得内容 (2026-11-21 App-22): optsArg が無い従来呼び出しは
+    // SKEW-T のみ (従来動作)。気象図だけの再取得では SKEW-T を作り直さず、
+    // 時系列の取得とフレームのプリロード合図だけを行って戻る。
+    const includeSkewt = !optsArg || optsArg.includeSkewt !== false;
+    const includeWx = !!(optsArg && optsArg.includeWx);
+    if (!includeSkewt) {
+        if (includeWx) await runGetWxFetch();
+        skewtBusyRef.current = false; // SKEW-T 生成は行わないので占有を解放して戻る
+        return;
+    }
+
+    // 保存キャッシュの消去 (2026-11-19 App-21): 生成の開始が確定した時点で、
+    // 現在の便と同一 identity の保存済み SKEW-T を先に消す (IndexedDB の
+    // 7pt-skewt レコードと、メモリ上のページ列の両方)。旧レイアウトの画像や
+    // 復元された古いページが残ったまま新しい生成と混ざるのを防ぐため。
+    // 消去に失敗しても生成自体は止めない。他便のレコードには触れない。
+    // 単地点の追加生成 (+) は既存ページへの追加なので対象外とし、CFP PDF の
+    // 保存 (7pt-cfp-pdf) にも触れない。
+    try {
+        const curIdentity = skewtIdentityOf(navlogData);
+        if (curIdentity) {
+            const rec = await skewtIdbLoad();
+            if (rec && rec.identity === curIdentity) await skewtIdbDelete();
+            if (skewtPagesRef.current && skewtPagesRef.current.identity === curIdentity) {
+                skewtPagesRef.current = { identity: curIdentity, pages: null, nightPages: null };
+            }
+            setSkewtPagesData((prev) => (prev && prev.identity === curIdentity ? null : prev));
+        }
+    } catch (e) { console.error('SKEW-T cache clear failed', e); }
 
     const plan = navlogData.newPlan;
+
+    // 累積距離 (NM): プラン各行の dist (レグ距離) を積算
+    const cumDistByIndex = [];
+    {
+        let acc = 0;
+        for (let i = 0; i < plan.length; i++) {
+            const d = Number(plan[i].dist);
+            if (Number.isFinite(d) && d > 0) acc += d;
+            cumDistByIndex[i] = acc;
+        }
+    }
+
     let selectedWps = [];
     let lastLat = null;
     let lastLon = null;
 
-    // ウェイポイントの選定 (100NM間隔)
+    // ウェイポイントの選定 (100NM間隔) — 従来と同一ロジック
     for (let i = 0; i < plan.length; i++) {
         const wp = plan[i];
         const coord = parseWaypointToLatLng(wp);
         if (coord && coord.lat !== null && coord.lon !== null && (coord.lat !== 0 || coord.lon !== 0)) {
             if (selectedWps.length === 0) {
-                selectedWps.push({ ...wp, ...coord });
+                selectedWps.push({ ...wp, ...coord, cumDist: cumDistByIndex[i] });
                 lastLat = coord.lat;
                 lastLon = coord.lon;
             } else {
                 const dist = getDistanceNM(lastLat, lastLon, coord.lat, coord.lon);
                 // 100NM以上離れているか、最後のウェイポイントなら追加
-                if (dist >= 100 || i === plan.length - 1) { 
-                    selectedWps.push({ ...wp, ...coord });
+                if (dist >= 100 || i === plan.length - 1) {
+                    selectedWps.push({ ...wp, ...coord, cumDist: cumDistByIndex[i] });
                     lastLat = coord.lat;
                     lastLon = coord.lon;
                 }
@@ -988,172 +1760,403 @@ export default function App() {
         }
     }
 
+    // ---- 出発空港ページの保証 (2026-11-13 ハンドラ v3) -------------------
+    // CFP の NAVLOG 表では出発空港の行に座標が付かない (ANA0204 の実データで
+    // 確認: パーサの newPlan 先頭は空港ではなく SID フィックス DF158 になる)。
+    // そのため最初の選択地点が空港から遠く離れることがある。ここで出発空港を
+    // 先頭に必ず1ページ置く。座標の出どころは優先順に:
+    //   (1) プラン行に出発空港と同名で座標のある行があれば、その座標
+    //   (2) アプリの空港座標テーブル ICAO_COORDS (./data/flightData)
+    // どちらも無い場合は追加しない (無関係なウェイポイントの座標を空港の
+    // ページとして流用することはしない)。ETO は ctme = 0 として計算される
+    // ため、離陸時刻 (STD + taxiOut) がそのまま使われる。先頭に来るので
+    // 詳細ホドグラフも自動的に付く (detailed は先頭/末尾ページで判定)。
+    const depIcaoCode = navlogData.depIcao || null;
+    let depPos = null;
+    if (depIcaoCode) {
+        for (const row of plan) {
+            if (row.wp === depIcaoCode) {
+                const c = parseWaypointToLatLng(row);
+                if (c && (c.lat !== 0 || c.lon !== 0)) depPos = { lat: c.lat, lon: c.lon };
+                break;
+            }
+        }
+        if (!depPos && typeof ICAO_COORDS !== 'undefined' && ICAO_COORDS && ICAO_COORDS[depIcaoCode]) {
+            const e = ICAO_COORDS[depIcaoCode];
+            if (Number.isFinite(e.lat) && Number.isFinite(e.lon)) depPos = { lat: e.lat, lon: e.lon };
+        }
+    }
+    if (depPos) {
+        const firstSel = selectedWps.length > 0 ? selectedWps[0] : null;
+        const firstIsDep = !!firstSel && (firstSel.wp === depIcaoCode ||
+            getDistanceNM(firstSel.lat, firstSel.lon, depPos.lat, depPos.lon) <= 1);
+        if (!firstIsDep) {
+            selectedWps.unshift({
+                wp: depIcaoCode, latLon: null, ctme: 0, dist: 0,
+                lat: depPos.lat, lon: depPos.lon, cumDist: 0,
+                isDepartureAirport: true,
+            });
+        }
+    }
+
+    // ---- 到着空港ページの保証 (2026-11-13 ハンドラ v6) -------------------
+    // v3 の出発空港保証と対になる保証。到着側には構造的な弱点がある:
+    // パーサは到着空港の名前トークンを push した直後に走査を打ち切る
+    // (break) ため、到着行の座標は「名前より前に現れた pendingLatLon」
+    // として付いている場合にしか残らない。CFP の発行条件によって座標
+    // トークンが名前の後に来る並びになると latLon が付かず、parseWaypoint
+    // ToLatLng が {lat: 0, lon: 0} を返し、選択段の 0,0 フィルタで到着
+    // ページが静かに落ちて、最後のページがエンルートフィックスになって
+    // しまう (実例: ANA0012 RJAA→KORD で到着ページが出なかった)。
+    // ここで到着空港を末尾に必ず1ページ置く。座標の出どころは出発側と
+    // 同じ優先順:
+    //   (1) プラン行に到着空港と同名で座標のある行があれば、その座標
+    //   (2) アプリの空港座標テーブル ICAO_COORDS (./data/flightData)
+    // どちらも無い場合は追加しない (出発側と同じ方針)。
+    // ctme は到着行の ctme (取れなければプランの最大 ctme) を使い、ETO
+    // が到着時刻に合うようにする。cumDist は航路総距離 (cumDist の最終
+    // 値) とし、ページ見出しの距離表示が総距離になるようにする。末尾に
+    // 来るので詳細ホドグラフも自動的に付く (detailed は先頭/末尾で判定)。
+    const destIcaoCode = navlogData.destIcao || null;
+    let arrPos = null;
+    let destRowCtme = null;
+    if (destIcaoCode) {
+        for (const row of plan) {
+            if (row.wp === destIcaoCode) {
+                const c = parseWaypointToLatLng(row);
+                if (c && (c.lat !== 0 || c.lon !== 0)) arrPos = { lat: c.lat, lon: c.lon };
+                const rc = Number(row.ctme);
+                if (Number.isFinite(rc)) destRowCtme = rc;
+                break;
+            }
+        }
+        if (!arrPos && typeof ICAO_COORDS !== 'undefined' && ICAO_COORDS && ICAO_COORDS[destIcaoCode]) {
+            const e = ICAO_COORDS[destIcaoCode];
+            if (Number.isFinite(e.lat) && Number.isFinite(e.lon)) arrPos = { lat: e.lat, lon: e.lon };
+        }
+    }
+    if (arrPos) {
+        const lastSel = selectedWps.length > 0 ? selectedWps[selectedWps.length - 1] : null;
+        const lastIsArr = !!lastSel && (lastSel.wp === destIcaoCode ||
+            getDistanceNM(lastSel.lat, lastSel.lon, arrPos.lat, arrPos.lon) <= 1);
+        if (!lastIsArr) {
+            let arrCtme = (destRowCtme !== null && destRowCtme > 0) ? destRowCtme : null;
+            if (arrCtme === null) {
+                arrCtme = 0;
+                for (const row of plan) {
+                    const c = Number(row.ctme);
+                    if (Number.isFinite(c) && c > arrCtme) arrCtme = c;
+                }
+            }
+            const totalDist = cumDistByIndex.length > 0 ? cumDistByIndex[cumDistByIndex.length - 1] : 0;
+            selectedWps.push({
+                wp: destIcaoCode, latLon: null, ctme: arrCtme, dist: 0,
+                lat: arrPos.lat, lon: arrPos.lon, cumDist: totalDist,
+                isArrivalAirport: true,
+            });
+        }
+    }
+
     if (selectedWps.length === 0) {
+        skewtBusyRef.current = false;
         window.dispatchEvent(new CustomEvent('show-toast', { detail: '有効なウェイポイントが見つかりません' }));
         return;
     }
 
     setSkewTProgress(0); // 進捗開始
-    window.dispatchEvent(new CustomEvent('show-toast', { detail: '画像をダウンロードしてPDFに埋め込んでいます。しばらくお待ちください...' }));
+    window.dispatchEvent(new CustomEvent('show-toast', { detail: 'SKEW-Tを作成しています。しばらくお待ちください...' }));
 
-    // 最新のGFS init時刻を計算
-    const now = new Date();
-    now.setUTCHours(now.getUTCHours() - 6);
-    const y = now.getUTCFullYear();
-    const m = String(now.getUTCMonth() + 1).padStart(2, '0');
-    const d = String(now.getUTCDate()).padStart(2, '0');
-    const h = now.getUTCHours();
-    let initH = '00';
-    if (h >= 18) initH = '18';
-    else if (h >= 12) initH = '12';
-    else if (h >= 6) initH = '06';
-    const initStr = `${y}${m}${d}${initH}`;
+    // ETO の基準時刻 (共通ヘルパー computeSkewtBaseMs で計算。従来と同一の計算)
+    const baseMs = computeSkewtBaseMs(delayMin);
 
-    const fhList = [0, 6, 12];
-    const totalImages = selectedWps.length * fhList.length;
-    let loadedImages = 0;
+    // ---- ウェイポイントごとにプロファイル取得 + ページ描画 ----------------
+    const pageImages = []; // { wp, viewUrl (day JPEG data URL), nightViewUrl (night JPEG data URL or null), etoLabel }
+    const skippedWps = []; // プロファイル欠落・白紙・描画エラーで省略した地点
+    let doneCount = 0;
 
-    const imagesData = [];
-    selectedWps.forEach(wp => {
-        fhList.forEach(fh => {
-            const ttUrl = `https://www.tropicaltidbits.com/analysis/models/sounding/make_sounding.php?model=gfs&init=${initStr}&fh=${fh}&lat=${wp.lat.toFixed(2)}&lon=${wp.lon.toFixed(2)}`;
-            const noaaUrl = `https://rucsoundings.noaa.gov/plot_soundings.cgi?data_source=GFS&start=latest&fcst_len=${fh}&airport=${wp.lat.toFixed(2)},${wp.lon.toFixed(2)}`;
-            imagesData.push({ wp, fh, ttUrl, noaaUrl, finalUrl: null });
-        });
-    });
-
-    // CORSプロキシ経由で画像を取得し、Base64(データURL)に変換する関数
-    const getBase64Image = async (url) => {
+    for (let wi = 0; wi < selectedWps.length; wi++) {
+        const wp = selectedWps[wi];
         try {
-            const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(url)}`;
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 10000); // 10秒タイムアウト
-            
-            const response = await fetch(proxyUrl, { signal: controller.signal });
-            clearTimeout(timeoutId);
-            
-            if (!response.ok) throw new Error('Proxy fetch failed');
-            const blob = await response.blob();
-            
-            // HTMLが返ってきてしまった場合(ブロックされた時など)はエラーとする
-            if (blob.type.includes('text/html')) throw new Error('Returned HTML instead of image');
+            // ETO = 離陸時刻 + ctme (分)。最寄りの正時へ丸めた ETO のみ使う。
+            const etoMs = baseMs + (Number(wp.ctme) || 0) * 60000;
+            const roundedMs = Math.round(etoMs / 3600000) * 3600000;
+            const etoDate = new Date(roundedMs);
 
-            return await new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onloadend = () => resolve(reader.result);
-                reader.onerror = reject;
-                reader.readAsDataURL(blob);
-            });
-        } catch (error) {
-            return null;
-        }
-    };
+            // このウェイポイントのプロファイルを1回だけ取得 (ETO±1h)
+            const profiles = await fetchProfiles(
+                wp.lat, wp.lon,
+                new Date(roundedMs - 3600000), new Date(roundedMs + 3600000));
+            const profile = profiles[hourKey(etoDate)] || null;
 
-    // 順次取得(corsproxyのレートリミット回避のため、1枚ずつダウンロード)
-    for (let i = 0; i < imagesData.length; i++) {
-        const item = imagesData[i];
-        let base64 = await getBase64Image(item.ttUrl);
-        if (!base64) {
-            // TTが失敗した場合はNOAAで再試行
-            base64 = await getBase64Image(item.noaaUrl);
+            if (profile) {
+                const detailed = (wi === 0 || wi === selectedWps.length - 1);
+                // A4縦 (1754x2480 px) のページに ETO パネル1枚を描く
+                const pageCanvas = document.createElement('canvas');
+                pageCanvas.width = 1754;
+                pageCanvas.height = 2480;
+                const pageArgs = {
+                    wp: {
+                        name: wp.wp,
+                        lat: wp.lat,
+                        lon: wp.lon,
+                        header: `${flightId ? 'ANA' + flightId : 'Flight'} ${navlogData.depIcao || ''}-${navlogData.destIcao || ''}  —  ${wp.wp}  ${fmtLat(wp.lat)}, ${fmtLon(wp.lon)}  dist ${Math.round(wp.cumDist || 0)} NM`,
+                        subline: `ETO ${fmtEto(new Date(etoMs))}  —  ${fmtValid(etoDate)}`,
+                        panelTitle: `GFS Sounding ${fmtLat(wp.lat)}, ${fmtLon(wp.lon)}`,
+                        validLabel: fmtValid(etoDate),
+                        footer: 'Data: Open-Meteo GFS (gfs_seamless). Panel: ETO only (rounded to the nearest hour). Hodograph (≤5,000 ft) on departure/arrival pages only.',
+                    },
+                    profile,
+                    detailed,
+                };
+                // NIGHT テーマのみで描く (2026-11-19 App-20: データ量
+                // 削減のため day は生成しない。従来は day/night 両方を
+                // 描いて両方保存していた)。
+                renderWaypointPageWide(pageCanvas, { ...pageArgs, theme: 'night' });
+                if (isBlankPageCanvas(pageCanvas)) {
+                    // 白紙ページは出さず、省略として数える
+                    skippedWps.push(wp.wp);
+                } else {
+                    const viewUrl = pageCanvas.toDataURL('image/jpeg', 0.85);
+                    pageImages.push({
+                        wp,
+                        viewUrl,
+                        nightViewUrl: null,
+                        etoLabel: `ETO ${fmtEto(new Date(etoMs))}`,
+                    });
+                }
+            } else {
+                // プロファイルが取れなかった地点は無言で落とさず記録する
+                skippedWps.push(wp.wp);
+            }
+        } catch (err) {
+            console.error('SKEW-T render failed for waypoint', wp.wp, err);
+            skippedWps.push(wp.wp);
         }
-        
-        if (base64) {
-            item.finalUrl = base64; // データURL(base64)をそのままセット
-        } else {
-            // 全て失敗した場合は、Base64化されたエラーSVG画像を埋め込む
-            const svgErr = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="100%" height="100%" fill="#f1f5f9"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="20px">Image Load Error</text></svg>`;
-            item.finalUrl = 'data:image/svg+xml;base64,' + btoa(svgErr);
-        }
-        
-        loadedImages++;
-        setSkewTProgress(Math.round((loadedImages / totalImages) * 100));
+        doneCount++;
+        setSkewTProgress(Math.round((doneCount / selectedWps.length) * 100));
     }
 
-    // SKEW-T レポート用のHTML文字列を作成
-    let htmlContent = `
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>SKEW-T Report - ${flightId ? 'ANA'+flightId : 'Flight'}</title>
-        <style>
-            body { font-family: sans-serif; margin: 0; padding: 20px; background-color: white; }
-            .page-break { page-break-after: always; }
-            .wp-section { margin-bottom: 30px; text-align: center; }
-            .wp-title { font-size: 20px; font-weight: bold; background-color: #0f172a; color: white; padding: 8px; margin-bottom: 15px; border-radius: 4px; }
-            .images-container { display: flex; flex-direction: column; align-items: center; gap: 20px; }
-            .image-wrapper { width: 100%; max-width: 800px; text-align: left; }
-            .image-wrapper h3 { margin: 0 0 5px 0; color: #334155; font-size: 16px; border-left: 4px solid #0ea5e9; padding-left: 8px; }
-            img { max-width: 100%; height: auto; border: 1px solid #cbd5e1; box-shadow: 0 4px 6px rgba(0,0,0,0.1); min-height: 200px; }
-            @media print {
-                body { padding: 0; }
-                .wp-section { margin-bottom: 0; }
-                img { box-shadow: none; border: none; max-height: 28vh; object-fit: contain; }
-                .images-container { gap: 10px; }
-                .no-print { display: none; }
-            }
-        </style>
-    </head>
-    <body>
-        <h1 style="text-align: center; color: #0f172a;">SKEW-T Report (0h, 6h, 12h Forecast)</h1>
-        <p style="text-align: center; color: #64748b; font-size: 12px;">Data points extracted every ~100NM along the route. (GFS Init: ${initStr})</p>
-    `;
+    if (pageImages.length === 0) {
+        skewtBusyRef.current = false;
+        setSkewTProgress(null); // 進捗終了
+        window.dispatchEvent(new CustomEvent('show-toast', { detail: 'SKEW-Tデータの取得に失敗しました。通信環境を確認してください。' }));
+        return;
+    }
 
-    selectedWps.forEach((wp, index) => {
-        htmlContent += `
-        <div class="wp-section ${index < selectedWps.length - 1 ? 'page-break' : ''}">
-            <div class="wp-title">Waypoint: ${wp.wp} (Lat: ${wp.lat.toFixed(2)}, Lon: ${wp.lon.toFixed(2)})</div>
-            <div class="images-container">
-        `;
-        
-        fhList.forEach(fh => {
-            const dataItem = imagesData.find(d => d.wp.wp === wp.wp && d.fh === fh);
-            htmlContent += `
-                <div class="image-wrapper">
-                    <h3>Forecast Hour: +${fh}h</h3>
-                    <img src="${dataItem.finalUrl}" alt="SKEW-T ${wp.wp} +${fh}h" />
-                </div>
-            `;
-        });
-        
-        htmlContent += `
-            </div>
-        </div>
-        `;
-    });
-
-    htmlContent += `
-        <script>
-            window.onload = function() {
-                // 画像が全てBase64で埋め込まれているため、ロードを待たずに即時印刷ダイアログ表示可能
-                setTimeout(() => window.print(), 200);
-            };
-        </script>
-    </body>
-    </html>
-    `;
-
+    // ---- 生成ページをビューア用に保持する (2026-11-15 App-13 で PDF 廃止) ----
+    // 旧方式 (pdf-lib で PDF を組み立てて共有/ダウンロード) は廃止した。
+    // アプリ内でそのまま見られるようになったため、ここではページ画像を
+    // state と IndexedDB に渡すだけにする。
     setSkewTProgress(null); // 進捗終了
 
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-        printWindow.document.open();
-        printWindow.document.write(htmlContent);
-        printWindow.document.close();
-    } else {
-        window.dispatchEvent(new CustomEvent('show-toast', { detail: 'ポップアップがブロックされました。ブラウザの設定を確認してください。' }));
+    // 省略した地点があれば、無言にせず完了時に知らせる
+    if (skippedWps.length > 0) {
+        window.dispatchEvent(new CustomEvent('show-toast', {
+            detail: `${skippedWps.length}地点（${skippedWps.join('、')}）はデータが取れず省略しました`,
+        }));
+    }
+
+    // ビューア用ページ (生成順)。kind は出発/到着空港ページの識別で、
+    // NavlogView 側で「行にボタン」か「リスト上下の帯ボタン」かを決める。
+    const skewtPageMeta = (p, i) => ({
+        name: p.wp.wp,
+        etoLabel: p.etoLabel,
+        kind: (i === 0 && (p.wp.isDepartureAirport || p.wp.wp === depIcaoCode)) ? 'departure'
+            : (i === pageImages.length - 1 && (p.wp.isArrivalAirport || p.wp.wp === destIcaoCode)) ? 'arrival'
+            : 'waypoint',
+        // 航路順キー (2026-11-15 App-14): 追加生成したページを正しい位置へ
+        // 差し込むために使う。ビューアの表示・順序には影響しない。
+        ctme: Number(p.wp.ctme) || 0,
+        cumDist: Number(p.wp.cumDist) || 0,
+    });
+    const skewtPages = pageImages.map((p, i) => ({ ...skewtPageMeta(p, i), image: p.viewUrl }));
+    // night ページ列 (2026-11-19 App-20): NIGHT のみ運用のため、pages
+    // 自体が night 画像。nightPages 列は旧レコード・ビューアとの互換の
+    // ため形だけ維持し、全ページ image: null のプレースホルダにする
+    // (保存データは pages の1列分だけになる)。
+    const skewtNightPages = pageImages.map((p, i) => ({ ...skewtPageMeta(p, i), image: p.nightViewUrl || null }));
+    const skewtIdentity = skewtIdentityOf(navlogData);
+    setSkewtPagesData({ identity: skewtIdentity, pages: skewtPages, nightPages: skewtNightPages, fresh: true });
+    skewtPagesRef.current = { identity: skewtIdentity, pages: skewtPages, nightPages: skewtNightPages };
+    if (skewtIdentity) {
+        skewtIdbSave({ identity: skewtIdentity, savedAt: Date.now(), pages: skewtPages, nightPages: skewtNightPages })
+            .catch((e) => { console.error('SKEW-T IndexedDB save failed', e); });
+    }
+    window.dispatchEvent(new CustomEvent('show-toast', { detail: delayMin !== 0
+        ? `SKEW-Tを作成しました（${skewtPages.length}ページ、遅延${delayMin > 0 ? '+' : ''}${delayMin}分で計算）`
+        : `SKEW-Tを作成しました（${skewtPages.length}ページ）` }));
+    if (includeWx) await runGetWxFetch();
+    skewtBusyRef.current = false;
+};
+
+
+
+
+  // ---- SKEW-T 任意地点の追加生成 (2026-11-15 App-14) ---------------------
+  // NavlogView の SKEWT 列「+」ボタンから呼ばれる。指定された1地点だけを
+  // バッチと同じ方式で生成する: Open-Meteo 取得、ETO = STD + taxiOut +
+  // ctme を最寄りの正時へ丸める (遅延シフトなし)、A4縦パネル描画、詳細
+  // ホドグラフは付けない (kind は 'waypoint')。生成できたら航路順の位置へ
+  // 差し込んで IndexedDB にも保存し直すため、再起動後も残る。成功で true、
+  // 失敗・ガード却下では理由をトーストして false を返す (呼び出し側は
+  // 戻りで pending 表示を解除する)。
+  const handleRequestSkewtPoint = async (req) => {
+    const fail = (msg) => {
+        window.dispatchEvent(new CustomEvent('show-toast', { detail: msg }));
+        return false;
+    };
+    if (!navlogData || !navlogData.newPlan || navlogData.newPlan.length === 0) {
+        return fail('先にNAVLOGを読み込んでください');
+    }
+    // バッチ生成中・別の追加生成中は受け付けない (安全側: 無言で溜めず即時却下)
+    if (skewTProgress !== null || skewtBusyRef.current) {
+        return fail('SKEW-T作成中です。完了してからお試しください');
+    }
+    if (!req || typeof req.name !== 'string' || !req.name) return false;
+
+    const plan = navlogData.newPlan;
+    // 対象行の特定: NavlogView の表示行は newPlan と 1:1 なので rowIndex を
+    // 優先し、名前が一致しない場合だけ名前 (+座標文字列) で探し直す。
+    let rowIndex = Number.isInteger(req.rowIndex) ? req.rowIndex : -1;
+    let planRow = (rowIndex >= 0 && rowIndex < plan.length && plan[rowIndex] && plan[rowIndex].wp === req.name) ? plan[rowIndex] : null;
+    if (!planRow) {
+        rowIndex = plan.findIndex((r) => r.wp === req.name && (!req.latLon || r.latLon === req.latLon));
+        planRow = rowIndex >= 0 ? plan[rowIndex] : null;
+    }
+    if (!planRow) return fail(`${req.name} のプラン行が見つかりませんでした`);
+
+    const coord = parseWaypointToLatLng(planRow);
+    if (!coord || coord.lat === null || coord.lon === null || (coord.lat === 0 && coord.lon === 0)) {
+        return fail(`${req.name} は座標がないため SKEW-T を作成できません`);
+    }
+
+    const startIdentity = skewtIdentityOf(navlogData);
+    skewtBusyRef.current = true;
+    try {
+        window.dispatchEvent(new CustomEvent('show-toast', { detail: `${req.name} のSKEW-Tを作成しています...` }));
+        const baseMs = computeSkewtBaseMs(0); // 遅延シフトなし
+        const ctme = Number(planRow.ctme) || 0;
+        const etoMs = baseMs + ctme * 60000;
+        const roundedMs = Math.round(etoMs / 3600000) * 3600000;
+        const etoDate = new Date(roundedMs);
+
+        // このウェイポイントのプロファイルを1回だけ取得 (ETO±1h)。バッチと同一
+        const profiles = await fetchProfiles(
+            coord.lat, coord.lon,
+            new Date(roundedMs - 3600000), new Date(roundedMs + 3600000));
+        const profile = profiles[hourKey(etoDate)] || null;
+        if (!profile) return fail(`${req.name} のデータが取得できませんでした`);
+
+        // 累積距離 (バッチと同じくプラン各行の dist を積算)
+        let cumDist = 0;
+        for (let i = 0; i <= rowIndex; i++) {
+            const d = Number(plan[i].dist);
+            if (Number.isFinite(d) && d > 0) cumDist += d;
+        }
+
+        // A4縦 (1754x2480 px) のページに ETO パネル1枚を描く (バッチと同一形式)
+        const pageCanvas = document.createElement('canvas');
+        pageCanvas.width = 1754;
+        pageCanvas.height = 2480;
+        const pageArgs = {
+            wp: {
+                name: planRow.wp,
+                lat: coord.lat,
+                lon: coord.lon,
+                header: `${flightId ? 'ANA' + flightId : 'Flight'} ${navlogData.depIcao || ''}-${navlogData.destIcao || ''}  —  ${planRow.wp}  ${fmtLat(coord.lat)}, ${fmtLon(coord.lon)}  dist ${Math.round(cumDist)} NM`,
+                subline: `ETO ${fmtEto(new Date(etoMs))}  —  ${fmtValid(etoDate)}`,
+                panelTitle: `GFS Sounding ${fmtLat(coord.lat)}, ${fmtLon(coord.lon)}`,
+                validLabel: fmtValid(etoDate),
+                footer: 'Data: Open-Meteo GFS (gfs_seamless). Panel: ETO only (rounded to the nearest hour). Hodograph (≤5,000 ft) on departure/arrival pages only.',
+            },
+            profile,
+            detailed: false,
+        };
+        // NIGHT テーマのみで描く (2026-11-19 App-20、バッチと同一方式)
+        renderWaypointPageWide(pageCanvas, { ...pageArgs, theme: 'night' });
+        if (isBlankPageCanvas(pageCanvas)) return fail(`${req.name} のSKEW-Tを描画できませんでした`);
+
+        const page = {
+            name: planRow.wp,
+            etoLabel: `ETO ${fmtEto(new Date(etoMs))}`,
+            kind: 'waypoint',
+            image: pageCanvas.toDataURL('image/jpeg', 0.85),
+            ctme,
+            cumDist,
+            // 押された行へ確実に対応づけるためのアンカー。NavlogView の
+            // matcher は同名行の出現順より rowIndex を優先する。
+            rowIndex,
+        };
+
+        // NIGHT のみ (2026-11-19 App-20): 上の page.image 自体が night
+        // JPEG。night 列は互換のため image: null のプレースホルダだけ作る。
+        const nightPage = { ...page, image: null };
+
+        // 生成中に便が切り替わっていたら、別便のページ列には混ぜない
+        const cur = skewtPagesRef.current;
+        if (cur && cur.identity && startIdentity && cur.identity !== startIdentity) {
+            return fail('フライトが切り替わったため、追加を取りやめました');
+        }
+        const basePages = (cur && cur.identity === startIdentity && Array.isArray(cur.pages))
+            ? cur.pages
+            : (skewtPagesData && skewtPagesData.identity === startIdentity && Array.isArray(skewtPagesData.pages) ? skewtPagesData.pages : []);
+        // 同じ行のアンカー付きページが既にあれば差し替え、無ければ航路順に挿入
+        const dupIdx = basePages.findIndex((p) => p && Number.isInteger(p.rowIndex) && p.rowIndex === rowIndex);
+        const newPages = dupIdx >= 0
+            ? basePages.map((p, i) => (i === dupIdx ? page : p))
+            : skewtInsertPageInRouteOrder(basePages, page);
+
+        // night 列にも day と同じ位置へ同じ操作を適用する (2026-11-17
+        // App-18)。既存の night 列が day と同じ長さで揃っている場合だけ
+        // それを使い、旧レコード由来などで欠けている場合は day の各ページ
+        // から image: null のプレースホルダ列を作り直して位置だけ同期
+        // させる (ビューアは day 画像にフォールバックする)。
+        const baseNightSource = (cur && cur.identity === startIdentity && Array.isArray(cur.nightPages))
+            ? cur.nightPages
+            : (skewtPagesData && skewtPagesData.identity === startIdentity && Array.isArray(skewtPagesData.nightPages) ? skewtPagesData.nightPages : null);
+        const baseNightPages = (baseNightSource && baseNightSource.length === basePages.length)
+            ? baseNightSource
+            : basePages.map((p) => ({ ...p, image: null }));
+        const newNightPages = dupIdx >= 0
+            ? baseNightPages.map((p, i) => (i === dupIdx ? nightPage : p))
+            : skewtInsertPageInRouteOrder(baseNightPages, nightPage);
+
+        setSkewtPagesData({ identity: startIdentity, pages: newPages, nightPages: newNightPages, fresh: true });
+        skewtPagesRef.current = { identity: startIdentity, pages: newPages, nightPages: newNightPages };
+        if (startIdentity) {
+            skewtIdbSave({ identity: startIdentity, savedAt: Date.now(), pages: newPages, nightPages: newNightPages })
+                .catch((e) => { console.error('SKEW-T IndexedDB save failed', e); });
+        }
+        window.dispatchEvent(new CustomEvent('show-toast', { detail: `SKEW-Tを追加しました（${page.name}）` }));
+        return true;
+    } catch (err) {
+        console.error('SKEW-T single point generation failed', req && req.name, err);
+        return fail(`${req.name} のSKEW-T取得に失敗しました。通信環境を確認してください。`);
+    } finally {
+        skewtBusyRef.current = false;
     }
   };
 
   const parsedFlightData = useMemo(() => {
     if (typeof RAW_CSV_DATA === 'undefined' || !RAW_CSV_DATA) return [];
     const lines = RAW_CSV_DATA.trim().split('\n').slice(2);
-    return lines.map(line => {
+    const rows = lines.map(line => {
       const cols = line.split(','); if (cols.length < 15) return null;
-      const depTimeStr = cols[10] || "0000", arrTimeStr = cols[11] || "0000";
+      // CSV の時刻は 10時未満がゼロ埋めされていない (700 = 07:00)。
+      // 4桁に揃えてから時・分に分解する (2026-11-28 App-26)。
+      const depTimeStr = (cols[10] || "0000").padStart(4, "0"), arrTimeStr = (cols[11] || "0000").padStart(4, "0");
       const depMins = parseInt(depTimeStr.substring(0, 2)) * 60 + parseInt(depTimeStr.substring(2, 4)), arrMins = parseInt(arrTimeStr.substring(0, 2)) * 60 + parseInt(arrTimeStr.substring(2, 4));
       return { id: cols[0], origin: cols[1], dest: cols[3], airlineCode: cols[5], airline: cols[6], flightNo: cols[7], equipCode: cols[8], dep: depMins, arr: arrMins, callsign: cols[13], speed: cols[14] };
     }).filter(Boolean);
+    // 同じ便・同じ時刻で機種だけが違う行 (CSV の機種バリエーション) は
+    // 先頭の1行だけに絞る (2026-11-28 App-26)。時刻が異なる行は残す。
+    const seenKeys = new Set();
+    return rows.filter(f => {
+      const k = [f.airlineCode, f.flightNo, f.origin, f.dest, f.dep, f.arr].join('|');
+      if (seenKeys.has(k)) return false;
+      seenKeys.add(k);
+      return true;
+    });
   }, []);
 
   const availableFlights = parsedFlightData, airlineCodes = [...new Set(parsedFlightData.map(f => f.airlineCode))].sort(), airlines = [...new Set(parsedFlightData.map(f => f.airline))].sort(), callsigns = [...new Set(parsedFlightData.map(f => f.callsign))].sort(), availableDeps = [...new Set(parsedFlightData.map(f => f.origin))].sort(), availableArrs = [...new Set(parsedFlightData.map(f => f.dest))].sort();
@@ -1452,6 +2455,16 @@ export default function App() {
         }} 
       />
 
+      <GetWxDialog
+        isOpen={isSkewTDialogOpen}
+        onClose={() => setIsSkewTDialogOpen(false)}
+        onConfirm={(o) => { setIsSkewTDialogOpen(false); handleGenerateSkewTPdf(o.delayMin, o); }}
+        stdHours={stdHours}
+        stdMins={stdMins}
+        taxiOutMins={taxiOutMins}
+        depTimeLabel={navlogData ? navlogData.depTimeLabel : undefined}
+      />
+
       <input type="file" accept="application/pdf" className="hidden" ref={pdfInputRef} onChange={handleAppPdfUpload} />
 
       {showSetupBanner && (
@@ -1533,19 +2546,25 @@ export default function App() {
                 <span className="text-[9px] sm:text-[10px] font-black tracking-widest leading-none mt-0.5 pointer-events-none">LOAD</span>
               </button>
 
-              {/* SKEW-T 追加ボタン */}
+              {/* GET WX ボタン (旧 SKEW-T, 2026-11-21 App-22) */}
               <button 
-                onClick={handleGenerateSkewTPdf} 
+                onClick={() => {
+                  if (!navlogData || !navlogData.newPlan || navlogData.newPlan.length === 0) {
+                    window.dispatchEvent(new CustomEvent('show-toast', { detail: '先にNAVLOGを読み込んでください' }));
+                    return;
+                  }
+                  setIsSkewTDialogOpen(true);
+                }} 
                 disabled={skewTProgress !== null}
                 className="bg-slate-700 hover:bg-teal-600 disabled:bg-teal-900 disabled:opacity-80 text-teal-400 hover:text-white px-2 py-1 rounded flex items-center justify-center gap-0.5 transition-colors border border-slate-500 hover:border-teal-400 shadow-sm shrink-0 relative overflow-hidden" 
-                title="Skew-T PDF作成"
+                title="GET WX（SKEW-T＋気象図）"
               >
                 {skewTProgress !== null && (
                     <div className="absolute left-0 top-0 bottom-0 bg-teal-500/40" style={{ width: `${skewTProgress}%`, transition: 'width 0.3s ease-out' }}></div>
                 )}
                 <SafeIcon name={skewTProgress !== null ? "Loader2" : "CloudRain"} className={`w-3 h-3 pointer-events-none relative z-10 ${skewTProgress !== null ? "animate-spin" : ""}`} />
                 <span className="text-[9px] sm:text-[10px] font-black tracking-widest leading-none mt-0.5 pointer-events-none relative z-10">
-                    {skewTProgress !== null ? `DL ${skewTProgress}%` : 'SKEW-T'}
+                    {skewTProgress !== null ? `DL ${skewTProgress}%` : 'GET WX'}
                 </span>
               </button>
 
@@ -1566,7 +2585,7 @@ export default function App() {
               <button onClick={() => { setIsDrmModalOpen(true); }} className="bg-slate-700 hover:bg-purple-600 text-purple-400 hover:text-white px-2 py-1 rounded flex items-center justify-center gap-0.5 transition-colors border border-slate-500 shadow-sm shrink-0"><span className="text-[9px] sm:text-[10px] font-black tracking-widest leading-none mt-0.5 pointer-events-none">DRM</span></button>
               <button onClick={() => { setIsGuideOpen(true); }} className="bg-slate-700 hover:bg-rose-600 text-rose-400 hover:text-white px-2 py-1 rounded flex items-center justify-center gap-0.5 transition-colors border border-slate-500 shadow-sm shrink-0"><span className="text-[9px] sm:text-[10px] font-black tracking-widest leading-none mt-0.5 pointer-events-none">HELP</span></button>
               
-              <button onClick={() => { if ('serviceWorker' in navigator) { navigator.serviceWorker.getRegistrations().then((registrations) => { for (let registration of registrations) { registration.unregister(); } }); } window.dispatchEvent(new CustomEvent('show-toast', { detail: '最新バージョンを取得して再起動します...' })); setTimeout(() => { window.location.reload(true); }, 1500); }} className="bg-slate-700 hover:bg-emerald-600 text-emerald-400 hover:text-white px-2 py-1 rounded flex items-center justify-center gap-0.5 transition-colors border border-emerald-500 hover:border-emerald-400 shadow-sm shrink-0" title="アプリを消さずに最新版へアップデート">
+              <button onClick={() => { if (!navigator.onLine) { window.dispatchEvent(new CustomEvent('show-toast', { detail: 'オフラインのためアップデートできません。通信できる場所で実行してください。' })); return; } if ('serviceWorker' in navigator) { navigator.serviceWorker.getRegistrations().then((registrations) => { for (let registration of registrations) { registration.unregister(); } }); } window.dispatchEvent(new CustomEvent('show-toast', { detail: '最新バージョンを取得して再起動します...' })); setTimeout(() => { window.location.reload(true); }, 1500); }} className="bg-slate-700 hover:bg-emerald-600 text-emerald-400 hover:text-white px-2 py-1 rounded flex items-center justify-center gap-0.5 transition-colors border border-emerald-500 hover:border-emerald-400 shadow-sm shrink-0" title="アプリを消さずに最新版へアップデート">
                 <SafeIcon name="DownloadCloud" className="w-3 h-3 pointer-events-none" />
                 <span className="text-[9px] sm:text-[10px] font-black tracking-widest leading-none mt-0.5 pointer-events-none">UPDT</span>
               </button>
@@ -1603,7 +2622,10 @@ export default function App() {
               state={state} 
               updateState={updateState} 
               onApplyFlightPlan={handleApplyFlightPlan} 
-              navlogData={navlogData} 
+              navlogData={navlogData}
+              skewtPages={skewtPagesData && skewtIdentityOf(navlogData) && skewtPagesData.identity === skewtIdentityOf(navlogData) ? skewtPagesData.pages : null}
+              skewtNightPages={skewtPagesData && skewtIdentityOf(navlogData) && skewtPagesData.identity === skewtIdentityOf(navlogData) ? (skewtPagesData.nightPages || null) : null}
+              onRequestSkewtPoint={handleRequestSkewtPoint}
             />
           </div>
         )}
