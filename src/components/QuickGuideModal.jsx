@@ -1,4 +1,4 @@
-// QuickGuideModal.updated2.jsx — 2026-12-02 (取扱説明書をアプリ内ビューアで開くよう変更 (本人報告: PDFを別タブで開くとアプリに戻れなかった): 「取扱説明書を開く」ボタンで全画面ビューアを表示し、右上の ✕ ボタンでガイドに戻る。PDFそのものではなく public/manual/page-1.png 〜 page-9.png (PDFから書き出した画像) を縦スクロール表示するので、PWA内でも確実に読める。ヘッダーには拡大トグルと「PDFで開く」(従来の別タブ表示) も残した。それ以外は updated のまま)
+// QuickGuideModal.updated3.jsx — 2026-12-02 (updated2 のビューア内「PDFで開く」を「PDFを保存」に変更 (本人指示: PDFを開くとアプリに戻れないので開くボタンは不要、ダウンロードはあってよい): download 属性付きリンクにし、画面遷移せずファイルに保存する。それ以外は updated2 のまま)
 import React, { useState, useEffect } from 'react';
 import { SafeIcon } from './SharedComponents';
 
@@ -248,9 +248,9 @@ export const QuickGuideModal = ({ isOpen, onClose }) => {
               className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-black">
               {manualZoom ? '標準' : '拡大'}
             </button>
-            <a href="/7pt-manual.pdf" target="_blank" rel="noreferrer"
+            <a href="/7pt-manual.pdf" download="7pt-manual.pdf"
               className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-black">
-              PDFで開く
+              PDFを保存
             </a>
             <button type="button" onClick={() => setShowManual(false)} aria-label="説明書を閉じる"
               className="flex items-center gap-1 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-black">
