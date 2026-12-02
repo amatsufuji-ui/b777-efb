@@ -1,14 +1,18 @@
-// QuickGuideModal.updated.jsx — 2026-11-29 (取扱説明書PDFへのリンクを追加: ヘッダー直下に「取扱説明書 (PDF) を開く」ボタンを追加し、public/7pt-manual.pdf を別タブで開く。それ以外は現行のまま)
+// QuickGuideModal.updated2.jsx — 2026-12-02 (取扱説明書をアプリ内ビューアで開くよう変更 (本人報告: PDFを別タブで開くとアプリに戻れなかった): 「取扱説明書を開く」ボタンで全画面ビューアを表示し、右上の ✕ ボタンでガイドに戻る。PDFそのものではなく public/manual/page-1.png 〜 page-9.png (PDFから書き出した画像) を縦スクロール表示するので、PWA内でも確実に読める。ヘッダーには拡大トグルと「PDFで開く」(従来の別タブ表示) も残した。それ以外は updated のまま)
 import React, { useState, useEffect } from 'react';
 import { SafeIcon } from './SharedComponents';
 
 export const QuickGuideModal = ({ isOpen, onClose }) => {
   const [hideSetup, setHideSetup] = useState(false);
+  const [showManual, setShowManual] = useState(false); // 取扱説明書ビューア (2026-12-02)
+  const [manualZoom, setManualZoom] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       const stored = localStorage.getItem('hideSetupGuide');
       setHideSetup(stored === 'true');
+      setShowManual(false);
+      setManualZoom(false);
     }
   }, [isOpen]);
 
@@ -25,6 +29,7 @@ export const QuickGuideModal = ({ isOpen, onClose }) => {
   if (!isOpen) return null;
 
   return (
+    <>
     <div className="fixed inset-0 z-[500] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-in fade-in" onClick={onClose}>
       <div className="bg-slate-800 border border-slate-600 rounded-2xl shadow-2xl p-6 flex flex-col gap-4 max-w-2xl w-full max-h-[85vh]" onClick={e => e.stopPropagation()}>
         
@@ -33,11 +38,11 @@ export const QuickGuideModal = ({ isOpen, onClose }) => {
           <h2 className="text-lg font-black text-white">7PT クイックガイド</h2>
         </div>
 
-        <a href="/7pt-manual.pdf" target="_blank" rel="noreferrer"
+        <button type="button" onClick={() => setShowManual(true)}
           className="shrink-0 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-black py-2.5 rounded-xl transition-colors shadow">
           <SafeIcon name="BookOpen" className="w-5 h-5" />
-          取扱説明書 (PDF) を開く
-        </a>
+          取扱説明書を開く
+        </button>
 
         <div className="overflow-y-auto custom-scrollbar pr-2 space-y-6 text-sm text-slate-300">
 
@@ -233,5 +238,37 @@ export const QuickGuideModal = ({ isOpen, onClose }) => {
         </button>
       </div>
     </div>
+
+    {showManual && (
+      <div className="fixed inset-0 z-[600] bg-slate-950 flex flex-col">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5 bg-slate-900 border-b border-slate-700" style={{ paddingTop: 'max(0.625rem, env(safe-area-inset-top))' }}>
+          <span className="text-white font-black text-sm sm:text-base pl-1">7PT 取扱説明書</span>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setManualZoom(!manualZoom)}
+              className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-black">
+              {manualZoom ? '標準' : '拡大'}
+            </button>
+            <a href="/7pt-manual.pdf" target="_blank" rel="noreferrer"
+              className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-black">
+              PDFで開く
+            </a>
+            <button type="button" onClick={() => setShowManual(false)} aria-label="説明書を閉じる"
+              className="flex items-center gap-1 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-black">
+              <SafeIcon name="X" className="w-4 h-4" />
+              閉じる
+            </button>
+          </div>
+        </div>
+        <div className="flex-1 overflow-auto bg-slate-800">
+          <div className={manualZoom ? 'w-[190%]' : 'w-full max-w-3xl mx-auto'}>
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+              <img key={n} src={`/manual/page-${n}.png`} alt={`取扱説明書 ${n}ページ`}
+                className="w-full block mb-2 bg-white" draggable={false} />
+            ))}
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 };
