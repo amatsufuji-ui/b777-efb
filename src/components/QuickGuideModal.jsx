@@ -1,4 +1,4 @@
-// QuickGuideModal.updated3.jsx — 2026-12-02 (updated2 のビューア内「PDFで開く」を「PDFを保存」に変更 (本人指示: PDFを開くとアプリに戻れないので開くボタンは不要、ダウンロードはあってよい): download 属性付きリンクにし、画面遷移せずファイルに保存する。それ以外は updated2 のまま)
+// QuickGuideModal.updated4.jsx — 2026-12-02 (updated3 の「PDFを保存」を Web Share 方式に変更 (本人報告: download 属性は iOS の PWA 内では無視されて PDF が開いてしまい戻れなかった): PDF を fetch して共有シート (navigator.share) を開き、「ファイルに保存」で保存できるようにした。画面遷移は起きない。共有が使えない環境では Blob URL のダウンロードにフォールバック。それ以外は updated3 のまま)
 import React, { useState, useEffect } from 'react';
 import { SafeIcon } from './SharedComponents';
 
@@ -27,6 +27,26 @@ export const QuickGuideModal = ({ isOpen, onClose }) => {
   };
 
   if (!isOpen) return null;
+
+  const handleSavePdf = async () => {
+    try {
+      const res = await fetch('/7pt-manual.pdf');
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const file = new File([blob], '7pt-manual.pdf', { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file] });
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = '7pt-manual.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (e) { /* 共有シートのキャンセル等は無視 */ }
+  };
 
   return (
     <>
@@ -248,10 +268,10 @@ export const QuickGuideModal = ({ isOpen, onClose }) => {
               className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-black">
               {manualZoom ? '標準' : '拡大'}
             </button>
-            <a href="/7pt-manual.pdf" download="7pt-manual.pdf"
+            <button type="button" onClick={handleSavePdf}
               className="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-black">
               PDFを保存
-            </a>
+            </button>
             <button type="button" onClick={() => setShowManual(false)} aria-label="説明書を閉じる"
               className="flex items-center gap-1 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-black">
               <SafeIcon name="X" className="w-4 h-4" />
