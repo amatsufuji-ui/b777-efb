@@ -1,3 +1,4 @@
+// ApproachCalcView.updated.jsx — 2026-12-04 (3.00° PATH の降下開始点表示を変更 (本人希望): FAF を過ぎてから降下開始する場合 (従来の「START x.xx NM LATER」) は、VDP までの距離で「START xx.x NM TO VDP」と表示する。対象は FAF 基準の2ボックス (FAF→VDP / FAF→THR CDA)。VDP→THR ボックスと EARLIER / ON PATH の表示は従来のまま。それ以外は現行 ApproachCalcView.jsx のまま)
 import React, { useState } from 'react';
 import { SafeIcon, SliderInput, TrafficPatternGraphic, CirclingPatternGraphic } from './SharedComponents';
 import { calculateTAS, calculateHeadingAndGS, generateTurnPoints } from '../utils/flightCalc';
@@ -833,12 +834,22 @@ export const ApproachCalcView = () => {
   const hndIlsZ34LAngle = calcHndIlsZ34LAngle(numOat);
   const rjooIls32LAngle = calcRjooIls32LAngle(numOat);
 
-  const renderPathAdjustment = (diff) => {
+  const renderPathAdjustment = (diff, toVdpDist) => {
     if (Math.abs(diff) < 0.05) {
       return <span className="text-[11px] lg:text-xs font-mono font-black text-emerald-400 leading-none">ON 3.00° PATH</span>;
     }
     const isEarlier = diff > 0;
     const color = isEarlier ? 'text-rose-400' : 'text-sky-400';
+    // FAF を過ぎて降下開始する場合は、開始点から VDP までの距離で表示 (2026-12-04 本人希望)
+    if (!isEarlier && toVdpDist != null && toVdpDist >= 0) {
+      return (
+        <div className="flex items-baseline gap-1">
+          <span className={`text-[9.5px] lg:text-[10.5px] font-black ${color} leading-none`}>START</span>
+          <span className={`text-[13px] lg:text-[15px] font-mono font-black ${color} leading-none`}>{toVdpDist.toFixed(1)}</span>
+          <span className={`text-[9.5px] lg:text-[10.5px] font-black ${color} leading-none`}>NM TO VDP</span>
+        </div>
+      );
+    }
     return (
       <div className="flex items-baseline gap-1">
         <span className={`text-[9.5px] lg:text-[10.5px] font-black ${color} leading-none`}>START</span>
@@ -965,7 +976,7 @@ export const ApproachCalcView = () => {
                       <div className="flex flex-col items-center bg-slate-900/50 w-full py-0.5 rounded-lg border border-slate-700/50">
                         <span className="text-[9px] lg:text-[10px] text-slate-500 font-bold leading-none mb-0.5">TO FLY 3.00° PATH...</span>
                         <div className="flex items-baseline gap-0.5 mt-0.5">
-                          {renderPathAdjustment(diffDistMap)}
+                          {renderPathAdjustment(diffDistMap, reqDistMap)}
                         </div>
                       </div>
                     </div>
@@ -1048,7 +1059,7 @@ export const ApproachCalcView = () => {
                       <div className="flex flex-col items-center bg-amber-950/40 w-full py-0.5 rounded-lg border border-amber-500/20">
                         <span className="text-[9px] lg:text-[10px] text-amber-500/80 font-bold leading-none mb-0.5">TO FLY 3.00° PATH...</span>
                         <div className="flex items-baseline gap-0.5 mt-0.5">
-                          {renderPathAdjustment(diffDistCda)}
+                          {renderPathAdjustment(diffDistCda, reqDistCda - numDistThrMap)}
                         </div>
                       </div>
                     </div>
