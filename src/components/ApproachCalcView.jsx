@@ -1,4 +1,4 @@
-// ApproachCalcView.updated.jsx — 2026-12-04 (3.00° PATH の降下開始点表示を変更 (本人希望): FAF を過ぎてから降下開始する場合 (従来の「START x.xx NM LATER」) は、VDP までの距離で「START xx.x NM TO VDP」と表示する。対象は FAF 基準の2ボックス (FAF→VDP / FAF→THR CDA)。VDP→THR ボックスと EARLIER / ON PATH の表示は従来のまま。それ以外は現行 ApproachCalcView.jsx のまま)
+// ApproachCalcView.updated2.jsx — 2026-12-04 (updated の「START xx.x NM TO VDP」表示に DME 併記を追加 (本人希望): LDA RWY22 の VDP は 1.1 DME、RWY23 は 4.9 DME。入力欄に VDP (DME) スライダーを追加し (0 = 併記なし)、代表カードの R22 は 1.1、R23 は 4.9、その他は 0 をセット。LATER のとき開始点の DME = VDPのDME + VDPまでの距離 を「(xx.x DME)」として下段に併記する。それ以外は updated のまま)
 import React, { useState } from 'react';
 import { SafeIcon, SliderInput, TrafficPatternGraphic, CirclingPatternGraphic } from './SharedComponents';
 import { calculateTAS, calculateHeadingAndGS, generateTurnPoints } from '../utils/flightCalc';
@@ -11,6 +11,7 @@ export const ApproachCalcView = () => {
   const [fafAlt, setFafAlt] = useState(1500);
   const [distMapFaf, setDistMapFaf] = useState(3.0);
   const [distThrMap, setDistThrMap] = useState(1.5);
+  const [vdpDme, setVdpDme] = useState(0); // VDP の DME 値 (0 = 併記なし) 2026-12-04
   const [elev, setElev] = useState(0);
   const [oat, setOat] = useState(15);
   const [gs, setGs] = useState(145);
@@ -37,6 +38,7 @@ export const ApproachCalcView = () => {
   const numFafAlt = Number(fafAlt) || 0;
   const numDistMapFaf = Number(distMapFaf) || 0;
   const numDistThrMap = Number(distThrMap) || 0;
+  const numVdpDme = Number(vdpDme) || 0;
   const numGs = Number(gs) || 0;
 
   const numWind = Number(wind) || 0;
@@ -842,11 +844,17 @@ export const ApproachCalcView = () => {
     const color = isEarlier ? 'text-rose-400' : 'text-sky-400';
     // FAF を過ぎて降下開始する場合は、開始点から VDP までの距離で表示 (2026-12-04 本人希望)
     if (!isEarlier && toVdpDist != null && toVdpDist >= 0) {
+      const startDme = numVdpDme > 0 ? numVdpDme + toVdpDist : null;
       return (
-        <div className="flex items-baseline gap-1">
-          <span className={`text-[9.5px] lg:text-[10.5px] font-black ${color} leading-none`}>START</span>
-          <span className={`text-[13px] lg:text-[15px] font-mono font-black ${color} leading-none`}>{toVdpDist.toFixed(1)}</span>
-          <span className={`text-[9.5px] lg:text-[10.5px] font-black ${color} leading-none`}>NM TO VDP</span>
+        <div className="flex flex-col items-center">
+          <div className="flex items-baseline gap-1">
+            <span className={`text-[9.5px] lg:text-[10.5px] font-black ${color} leading-none`}>START</span>
+            <span className={`text-[13px] lg:text-[15px] font-mono font-black ${color} leading-none`}>{toVdpDist.toFixed(1)}</span>
+            <span className={`text-[9.5px] lg:text-[10.5px] font-black ${color} leading-none`}>NM TO VDP</span>
+          </div>
+          {startDme != null && (
+            <span className={`text-[10px] lg:text-[11px] font-mono font-black ${color} leading-none mt-0.5`}>({startDme.toFixed(1)} DME)</span>
+          )}
         </div>
       );
     }
@@ -914,6 +922,7 @@ export const ApproachCalcView = () => {
                     label="DIST (NM)" subLabel={<span className="flex items-center gap-0.5">VDP <span className="bg-emerald-500/20 text-emerald-300 px-0.5 py-0.5 rounded border border-emerald-500/30 text-[7px] leading-none">優先</span> ➔ THR</span>}
                     value={distThrMap} setter={setDistThrMap} min={0} max={20} step={0.1} colorClass="text-emerald-400" accentClass="accent-emerald-400"
                   />
+                  <SliderInput label="VDP (DME)" subLabel="0 = 併記なし" value={vdpDme} setter={setVdpDme} min={0} max={20} step={0.1} colorClass="text-emerald-400" accentClass="accent-emerald-400" />
                   <SliderInput
                     label="AIRPORT OAT (°C)" value={oat} setter={setOat} min={-40} max={54} step={1} colorClass="text-orange-400" accentClass="accent-orange-400"
                   />
@@ -1076,7 +1085,7 @@ export const ApproachCalcView = () => {
               <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-1 lg:gap-1.5">
                 {/* Card 1: RJTT LDA R22 Bank 5 */}
                 <div
-                  onClick={() => { setFafAlt(5000); setDistMapFaf(11.6); setDistThrMap(3.9); setElev(35); }}
+                  onClick={() => { setFafAlt(5000); setDistMapFaf(11.6); setDistThrMap(3.9); setElev(35); setVdpDme(1.1); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-sky-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-sky-500/50 group-hover:bg-sky-400 transition-colors"></div>
@@ -1089,7 +1098,7 @@ export const ApproachCalcView = () => {
                 </div>
                 {/* Card 2: RJTT LDA R22 Bank 15 */}
                 <div
-                  onClick={() => { setFafAlt(5000); setDistMapFaf(11.6); setDistThrMap(3.9); setElev(35); }}
+                  onClick={() => { setFafAlt(5000); setDistMapFaf(11.6); setDistThrMap(3.9); setElev(35); setVdpDme(1.1); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-sky-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-sky-500/50 group-hover:bg-sky-400 transition-colors"></div>
@@ -1102,7 +1111,7 @@ export const ApproachCalcView = () => {
                 </div>
                 {/* Card 3: RJTT LDA R23 Bank 5 */}
                 <div
-                  onClick={() => { setFafAlt(4000); setDistMapFaf(9.6); setDistThrMap(3.4); setElev(55); }}
+                  onClick={() => { setFafAlt(4000); setDistMapFaf(9.6); setDistThrMap(3.4); setElev(55); setVdpDme(4.9); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-sky-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-sky-500/50 group-hover:bg-sky-400 transition-colors"></div>
@@ -1115,7 +1124,7 @@ export const ApproachCalcView = () => {
                 </div>
                 {/* Card 4: RJTT LDA R23 Bank 15 */}
                 <div
-                  onClick={() => { setFafAlt(4000); setDistMapFaf(9.6); setDistThrMap(3.4); setElev(55); }}
+                  onClick={() => { setFafAlt(4000); setDistMapFaf(9.6); setDistThrMap(3.4); setElev(55); setVdpDme(4.9); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-sky-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-sky-500/50 group-hover:bg-sky-400 transition-colors"></div>
@@ -1128,7 +1137,7 @@ export const ApproachCalcView = () => {
                 </div>
                 {/* Card 5 */}
                 <div
-                  onClick={() => { setFafAlt(1200); setDistMapFaf(2.2); setDistThrMap(1.4); setElev(16); }}
+                  onClick={() => { setFafAlt(1200); setDistMapFaf(2.2); setDistThrMap(1.4); setElev(16); setVdpDme(0); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-emerald-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500/50 group-hover:bg-emerald-400 transition-colors"></div>
@@ -1140,7 +1149,7 @@ export const ApproachCalcView = () => {
                 </div>
                 {/* Card 6: MMMX ILS R05R */}
                 <div
-                  onClick={() => { setFafAlt(8900); setDistMapFaf(4.0); setDistThrMap(0.7); setElev(7287); }}
+                  onClick={() => { setFafAlt(8900); setDistMapFaf(4.0); setDistThrMap(0.7); setElev(7287); setVdpDme(0); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-emerald-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500/50 group-hover:bg-emerald-400 transition-colors"></div>
@@ -1152,7 +1161,7 @@ export const ApproachCalcView = () => {
                 </div>
                 {/* Card 7: RJTT ILS Z 34L */}
                 <div
-                  onClick={() => { setFafAlt(5000); setDistMapFaf(14.9); setDistThrMap(0); setElev(18); }}
+                  onClick={() => { setFafAlt(5000); setDistMapFaf(14.9); setDistThrMap(0); setElev(18); setVdpDme(0); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-emerald-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500/50 group-hover:bg-emerald-400 transition-colors"></div>
@@ -1164,7 +1173,7 @@ export const ApproachCalcView = () => {
                 </div>
                 {/* Card 8: RJOO ILS 32L */}
                 <div
-                  onClick={() => { setFafAlt(3500); setDistMapFaf(10.4); setDistThrMap(0); setElev(31); }}
+                  onClick={() => { setFafAlt(3500); setDistMapFaf(10.4); setDistThrMap(0); setElev(31); setVdpDme(0); }}
                   className="bg-slate-800 p-1 lg:p-1.5 rounded-xl border border-slate-600 shadow-inner flex flex-col items-center justify-center text-center relative overflow-hidden transition-colors cursor-pointer hover:border-emerald-400 hover:bg-slate-700 group"
                 >
                   <div className="absolute top-0 left-0 w-full h-1 bg-emerald-500/50 group-hover:bg-emerald-400 transition-colors"></div>
