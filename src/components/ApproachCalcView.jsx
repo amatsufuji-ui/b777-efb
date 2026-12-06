@@ -1,4 +1,4 @@
-// ApproachCalcView.updated2.jsx — 2026-12-04 (updated の「START xx.x NM TO VDP」表示に DME 併記を追加 (本人希望): LDA RWY22 の VDP は 1.1 DME、RWY23 は 4.9 DME。入力欄に VDP (DME) スライダーを追加し (0 = 併記なし)、代表カードの R22 は 1.1、R23 は 4.9、その他は 0 をセット。LATER のとき開始点の DME = VDPのDME + VDPまでの距離 を「(xx.x DME)」として下段に併記する。それ以外は updated のまま)
+// ApproachCalcView.updated3.jsx — 2026-12-07 (updated2 に追加: APP CALC の全入力 (SliderInput 25か所) に useTenkey を付け、数値欄タップで NAVLOG と同じアプリ内テンキーが開くようにした。テンキー本体は SharedComponents.updated.jsx 側に追加。要・両ファイルの差し替え。それ以外は updated2 のまま)
 import React, { useState } from 'react';
 import { SafeIcon, SliderInput, TrafficPatternGraphic, CirclingPatternGraphic } from './SharedComponents';
 import { calculateTAS, calculateHeadingAndGS, generateTurnPoints } from '../utils/flightCalc';
@@ -916,18 +916,18 @@ export const ApproachCalcView = () => {
                 <h3 className="text-xs lg:text-sm font-black text-slate-500 uppercase tracking-widest mb-0.5 leading-none">Inputs (Manual)</h3>
 
                 <div className="flex flex-col gap-0.5 lg:gap-1 flex-1 justify-between">
-                  <SliderInput label="FAF ALT (FT)" value={fafAlt} setter={setFafAlt} min={1000} max={10000} step={100} colorClass="text-sky-400" accentClass="accent-sky-400" />
-                  <SliderInput label="DIST (NM)" subLabel="FAF ➔ VDP (MAP)" value={distMapFaf} setter={setDistMapFaf} min={0} max={20} step={0.1} colorClass="text-emerald-400" accentClass="accent-emerald-400" />
-                  <SliderInput
+                  <SliderInput useTenkey label="FAF ALT (FT)" value={fafAlt} setter={setFafAlt} min={1000} max={10000} step={100} colorClass="text-sky-400" accentClass="accent-sky-400" />
+                  <SliderInput useTenkey label="DIST (NM)" subLabel="FAF ➔ VDP (MAP)" value={distMapFaf} setter={setDistMapFaf} min={0} max={20} step={0.1} colorClass="text-emerald-400" accentClass="accent-emerald-400" />
+                  <SliderInput useTenkey
                     label="DIST (NM)" subLabel={<span className="flex items-center gap-0.5">VDP <span className="bg-emerald-500/20 text-emerald-300 px-0.5 py-0.5 rounded border border-emerald-500/30 text-[7px] leading-none">優先</span> ➔ THR</span>}
                     value={distThrMap} setter={setDistThrMap} min={0} max={20} step={0.1} colorClass="text-emerald-400" accentClass="accent-emerald-400"
                   />
-                  <SliderInput label="VDP (DME)" subLabel="0 = 併記なし" value={vdpDme} setter={setVdpDme} min={0} max={20} step={0.1} colorClass="text-emerald-400" accentClass="accent-emerald-400" />
-                  <SliderInput
+                  <SliderInput useTenkey label="VDP (DME)" subLabel="0 = 併記なし" value={vdpDme} setter={setVdpDme} min={0} max={20} step={0.1} colorClass="text-emerald-400" accentClass="accent-emerald-400" />
+                  <SliderInput useTenkey
                     label="AIRPORT OAT (°C)" value={oat} setter={setOat} min={-40} max={54} step={1} colorClass="text-orange-400" accentClass="accent-orange-400"
                   />
-                  <SliderInput label="ELEVATION (FT)" value={elev} setter={setElev} min={0} max={8000} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
-                  <SliderInput
+                  <SliderInput useTenkey label="ELEVATION (FT)" value={elev} setter={setElev} min={0} max={8000} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
+                  <SliderInput useTenkey
                     label="TARGET APP SPD (IAS) (KT)" value={gs} setter={setGs} min={110} max={210} step={1} colorClass="text-slate-400" accentClass="accent-slate-400"
                     rightAddon={
                       <div className="flex items-center gap-1 ml-0.5 border-l border-slate-700 pl-1.5 lg:pl-2">
@@ -1290,20 +1290,20 @@ export const ApproachCalcView = () => {
               <div className="flex flex-col gap-0.5 lg:gap-1 h-full">
                 <h3 className="text-xs lg:text-sm font-black text-slate-500 uppercase tracking-widest mb-0.5 leading-none">Inputs (Manual)</h3>
                 <div className="flex flex-col gap-0.5 lg:gap-1 flex-1 justify-between">
-                  <SliderInput label="TARGET ALT (FT)" value={tfpAlt} setter={setTfpAlt} min={500} max={3000} step={10} colorClass="text-sky-400" accentClass="accent-sky-400" />
-                  <SliderInput label="PATTERN WIDTH (NM)" value={tfpPatternWidth} setter={setTfpPatternWidth} min={1.5} max={3.0} step={0.1} colorClass="text-indigo-400" accentClass="accent-indigo-400" />
+                  <SliderInput useTenkey label="TARGET ALT (FT)" value={tfpAlt} setter={setTfpAlt} min={500} max={3000} step={10} colorClass="text-sky-400" accentClass="accent-sky-400" />
+                  <SliderInput useTenkey label="PATTERN WIDTH (NM)" value={tfpPatternWidth} setter={setTfpPatternWidth} min={1.5} max={3.0} step={0.1} colorClass="text-indigo-400" accentClass="accent-indigo-400" />
                   <div className="grid grid-cols-2 gap-1 lg:gap-2">
-                    <SliderInput label="BASE TURN BANK (°)" value={bankBase} setter={setBankBase} min={15} max={30} step={1} colorClass="text-amber-400" accentClass="accent-amber-400" />
-                    <SliderInput label="FINAL TURN BANK (°)" value={bankFinal} setter={setBankFinal} min={15} max={30} step={1} colorClass="text-purple-400" accentClass="accent-purple-400" />
+                    <SliderInput useTenkey label="BASE TURN BANK (°)" value={bankBase} setter={setBankBase} min={15} max={30} step={1} colorClass="text-amber-400" accentClass="accent-amber-400" />
+                    <SliderInput useTenkey label="FINAL TURN BANK (°)" value={bankFinal} setter={setBankFinal} min={15} max={30} step={1} colorClass="text-purple-400" accentClass="accent-purple-400" />
                   </div>
                   <div className="grid grid-cols-2 gap-1 lg:gap-2">
-                    <SliderInput label="RWY TRACK (°)" value={rwyTrk} setter={setRwyTrk} min={1} max={360} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
-                    <SliderInput label="ELEVATION (FT)" value={elev} setter={setElev} min={0} max={8000} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
+                    <SliderInput useTenkey label="RWY TRACK (°)" value={rwyTrk} setter={setRwyTrk} min={1} max={360} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
+                    <SliderInput useTenkey label="ELEVATION (FT)" value={elev} setter={setElev} min={0} max={8000} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
                   </div>
-                  <SliderInput
+                  <SliderInput useTenkey
                     label="AIRPORT OAT (°C)" value={oat} setter={setOat} min={-40} max={54} step={1} colorClass="text-orange-400" accentClass="accent-orange-400"
                   />
-                  <SliderInput
+                  <SliderInput useTenkey
                     label="TARGET SPD @ DW (IAS) (KT)" value={tfpGsDw} setter={setTfpGsDw} min={110} max={250} step={5} colorClass="text-slate-400" accentClass="accent-slate-400"
                     rightAddon={
                       <div className="flex items-center gap-1 ml-0.5 border-l border-slate-700 pl-1.5 lg:pl-2">
@@ -1314,8 +1314,8 @@ export const ApproachCalcView = () => {
                       </div>
                     }
                   />
-                  <SliderInput label="DW TAILWIND (KT)" subLabel="Headwind on RWY" value={wind} setter={setWind} min={-20} max={40} step={1} colorClass="text-sky-400" accentClass="accent-sky-400" />
-                  <SliderInput label="BASE TAILWIND (KT)" subLabel="<0: Headwind" value={baseWind} setter={setBaseWind} min={-40} max={40} step={1} colorClass="text-teal-400" accentClass="accent-teal-400" />
+                  <SliderInput useTenkey label="DW TAILWIND (KT)" subLabel="Headwind on RWY" value={wind} setter={setWind} min={-20} max={40} step={1} colorClass="text-sky-400" accentClass="accent-sky-400" />
+                  <SliderInput useTenkey label="BASE TAILWIND (KT)" subLabel="<0: Headwind" value={baseWind} setter={setBaseWind} min={-40} max={40} step={1} colorClass="text-teal-400" accentClass="accent-teal-400" />
                 </div>
               </div>
 
@@ -1575,16 +1575,16 @@ export const ApproachCalcView = () => {
               <div className="flex flex-col gap-0.5 lg:gap-1 h-full">
                 <h3 className="text-xs lg:text-sm font-black text-slate-500 uppercase tracking-widest mb-0.5 leading-none">Inputs (Manual)</h3>
                 <div className="flex flex-col gap-0.5 lg:gap-1 flex-1 justify-between">
-                  <SliderInput label="MDA (FT)" value={mda} setter={setMda} min={500} max={1500} step={10} colorClass="text-sky-400" accentClass="accent-sky-400" />
-                  <SliderInput label="PATTERN WIDTH (NM)" value={circlingPatternWidth} setter={setCirclingPatternWidth} min={1.0} max={3.0} step={0.1} colorClass="text-indigo-400" accentClass="accent-indigo-400" />
+                  <SliderInput useTenkey label="MDA (FT)" value={mda} setter={setMda} min={500} max={1500} step={10} colorClass="text-sky-400" accentClass="accent-sky-400" />
+                  <SliderInput useTenkey label="PATTERN WIDTH (NM)" value={circlingPatternWidth} setter={setCirclingPatternWidth} min={1.0} max={3.0} step={0.1} colorClass="text-indigo-400" accentClass="accent-indigo-400" />
                   <div className="grid grid-cols-2 gap-1 lg:gap-2">
-                    <SliderInput label="RWY TRACK (°)" value={rwyTrk} setter={setRwyTrk} min={1} max={360} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
-                    <SliderInput label="ELEVATION (FT)" value={elev} setter={setElev} min={0} max={8000} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
+                    <SliderInput useTenkey label="RWY TRACK (°)" value={rwyTrk} setter={setRwyTrk} min={1} max={360} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
+                    <SliderInput useTenkey label="ELEVATION (FT)" value={elev} setter={setElev} min={0} max={8000} step={1} colorClass="text-slate-400" accentClass="accent-slate-400" />
                   </div>
-                  <SliderInput
+                  <SliderInput useTenkey
                     label="AIRPORT OAT (°C)" value={oat} setter={setOat} min={-40} max={54} step={1} colorClass="text-orange-400" accentClass="accent-orange-400"
                   />
-                  <SliderInput
+                  <SliderInput useTenkey
                     label="TARGET APP SPD (IAS) (KT)" value={circlingAppSpd} setter={setCirclingAppSpd} min={110} max={250} step={5} colorClass="text-slate-400" accentClass="accent-slate-400"
                     rightAddon={
                       <div className="flex items-center gap-1 ml-0.5 border-l border-slate-700 pl-1.5 lg:pl-2">
@@ -1595,8 +1595,8 @@ export const ApproachCalcView = () => {
                       </div>
                     }
                   />
-                  <SliderInput label="DW TAILWIND (KT)" subLabel="Headwind on RWY" value={wind} setter={setWind} min={-20} max={40} step={1} colorClass="text-sky-400" accentClass="accent-sky-400" />
-                  <SliderInput label="BASE TAILWIND (KT)" subLabel="<0: Headwind" value={baseWind} setter={setBaseWind} min={-40} max={40} step={1} colorClass="text-teal-400" accentClass="accent-teal-400" />
+                  <SliderInput useTenkey label="DW TAILWIND (KT)" subLabel="Headwind on RWY" value={wind} setter={setWind} min={-20} max={40} step={1} colorClass="text-sky-400" accentClass="accent-sky-400" />
+                  <SliderInput useTenkey label="BASE TAILWIND (KT)" subLabel="<0: Headwind" value={baseWind} setter={setBaseWind} min={-40} max={40} step={1} colorClass="text-teal-400" accentClass="accent-teal-400" />
                 </div>
               </div>
 

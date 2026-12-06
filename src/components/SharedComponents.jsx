@@ -1,3 +1,4 @@
+// SharedComponents.updated.jsx — 2026-12-07 (SliderInput に NAVLOG と同じアプリ内テンキーを追加 (本人希望): useTenkey プロパティを指定した入力だけ、数値欄タップでシステムキーボードではなくアプリ内テンキーが開く。小数ステップの欄では「.」、マイナス可の欄では「−」キーを表示。完了時に min〜max へクランプ (従来の onBlur と同じ)。useTenkey を付けない入力は従来のまま。それ以外は現行 SharedComponents.jsx のまま)
 import React, { useState, useEffect, useRef } from 'react';
 import * as LucideIcons from 'lucide-react';
 
@@ -350,7 +351,67 @@ export const Toast = () => {
 // ==========================================
 // --- [2-9] SliderInput (APP CALC) ---
 // ==========================================
-export const SliderInput = ({ label, subLabel, value, setter, min, max, step, colorClass, accentClass, rightAddon }) => {
+// アプリ内テンキー (NAVLOG と同じ方式) — SliderInput の useTenkey 用
+export const TenkeyPad = ({ label, value, onKey, onClose, showDot, showMinus }) => {
+  const keyBtn = "h-12 rounded-xl bg-slate-800 border border-slate-600 text-xl font-mono font-black text-white active:bg-slate-700 flex items-center justify-center select-none";
+  return (
+    <div className="fixed inset-0 z-[70] flex items-end justify-center">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="relative w-full max-w-sm bg-slate-900 border-t border-slate-600 rounded-t-3xl px-4 pt-3" style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}>
+        <div className="flex items-baseline justify-between mb-2 px-1">
+          <span className="text-[11px] font-black tracking-widest text-slate-400">{label}</span>
+          <span className="text-2xl font-mono font-black text-white">{value === '' ? '—' : value}</span>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(k => (
+            <button key={k} className={keyBtn} onClick={() => onKey(k)}>{k}</button>
+          ))}
+          {showMinus ? (
+            <button className={keyBtn} onClick={() => onKey('minus')}>−</button>
+          ) : showDot ? (
+            <button className={keyBtn} onClick={() => onKey('.')}>.</button>
+          ) : <span />}
+          <button className={keyBtn} onClick={() => onKey('0')}>0</button>
+          <button className={keyBtn} onClick={() => onKey('back')}>⌫</button>
+          <button className="h-11 rounded-xl bg-slate-800 border border-slate-600 text-sm font-black text-rose-300 active:bg-slate-700 select-none" onClick={() => onKey('clear')}>C</button>
+          <button className="h-11 rounded-xl bg-indigo-600 text-sm font-black text-white active:bg-indigo-500 col-span-2 select-none" onClick={() => onKey('done')}>完了</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const SliderInput = ({ label, subLabel, value, setter, min, max, step, colorClass, accentClass, rightAddon, useTenkey }) => {
+  const [padOpen, setPadOpen] = useState(false);
+  const [padStr, setPadStr] = useState('');
+  const allowDecimal = step != null && Math.round(step) !== step;
+  const allowMinus = min < 0;
+  const openPad = () => {
+    setPadStr(value === '' || value == null || isNaN(Number(value)) ? '' : String(value));
+    setPadOpen(true);
+  };
+  const applyPadStr = (s) => {
+    setPadStr(s);
+    if (s === '' || s === '-' || s === '-.') { setter(''); return; }
+    const n = Number(s);
+    if (!isNaN(n)) setter(n);
+  };
+  const handlePadKey = (k) => {
+    if (k === 'done') {
+      let val = Number(padStr);
+      if (padStr === '' || isNaN(val) || val < min) val = min;
+      if (val > max) val = max;
+      setter(val);
+      setPadOpen(false);
+      return;
+    }
+    if (k === 'clear') return applyPadStr('');
+    if (k === 'back') return applyPadStr(padStr.slice(0, -1));
+    if (k === 'minus') return applyPadStr(padStr.startsWith('-') ? padStr.slice(1) : '-' + padStr);
+    if (k === '.') { if (!padStr.includes('.')) applyPadStr(padStr === '' ? '0.' : padStr === '-' ? '-0.' : padStr + '.'); return; }
+    if (padStr.replace(/[^0-9]/g, '').length >= 6) return;
+    applyPadStr(padStr + k);
+  };
   const handleNumberChange = (e) => {
     const val = e.target.value;
     setter(val === '' ? '' : Number(val));
@@ -378,6 +439,7 @@ export const SliderInput = ({ label, subLabel, value, setter, min, max, step, co
         <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
           <input
             type="number" min={min} max={max} step={step} value={value}
+            readOnly={!!useTenkey} onClick={useTenkey ? openPad : undefined}
             onChange={handleNumberChange} onBlur={handleBlur}
             className={`border font-mono font-black text-base lg:text-lg px-1.5 py-0 rounded w-14 lg:w-16 text-right focus:outline-none transition-colors bg-slate-800 border-slate-600 text-white focus:border-slate-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
           />
@@ -389,6 +451,9 @@ export const SliderInput = ({ label, subLabel, value, setter, min, max, step, co
         onChange={handleSliderChange}
         className={`w-full h-1 lg:h-1.5 bg-slate-600 rounded-full appearance-none cursor-pointer transition-all mt-1 ${accentClass}`}
       />
+      {useTenkey && padOpen && (
+        <TenkeyPad label={label} value={padStr} onKey={handlePadKey} onClose={() => handlePadKey('done')} showDot={allowDecimal} showMinus={allowMinus} />
+      )}
     </div>
   );
 };
