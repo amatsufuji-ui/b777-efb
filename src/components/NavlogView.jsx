@@ -1,4 +1,4 @@
-// NavlogView.fixed-v40.jsx — 2026-11-29 (fixed-v39 + ATOテンキーに NOW ボタンを追加 (本人希望): 押すと現在の UTC 時刻 (HHMM) が ATO に入り、テンキーが閉じて次のフィックスへスクロールする (従来の ATO 入力完了時と同じ動き)。NOW は TenkeyPad の showNow のときだけ空きスロットに表示。それ以外は fixed-v39 のまま)
+// NavlogView.fixed-v41.jsx — 2026-12-13 (fixed-v40 + テンキーを目立たせた (本人希望: 入力時にキーボードが出たことに気づかない人がいた): 画面全体を暗くする背景 (タップは透過するので欄の切り替えは従来通り) + 下からスライドインするアニメーション + 明るい背景色と太い青枠・発光シャドウ + キーを少し大きく。キーの配置と入力の動きは不変。それ以外は fixed-v40 のまま)
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { SafeIcon } from './SharedComponents';
 import { renderQRCode } from './qrcode';
@@ -1389,11 +1389,12 @@ const schedIdbSave = async (key, rec) => {
 // 「.」キーも有効になる。onKey には '0'〜'9' / 'bs' / 'clear' / 'done' /
 // '.' / extraKey の文字が渡る。
 const TenkeyPad = ({ label, value, extraKey, decimalField, onKey, zClass = 'z-50', showNow = false }) => (
-  <div className={`fixed inset-x-0 bottom-0 ${zClass} flex justify-center`} onPointerDown={(e) => e.preventDefault()}>
-    <div className="w-full max-w-sm bg-[#0f172a] border-t-2 border-blue-500/60 shadow-2xl px-3 pt-2" style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}>
+  <div className={`fixed inset-0 ${zClass} flex items-end justify-center`}>
+    <div className="absolute inset-0 bg-black/60 animate-in fade-in duration-200 pointer-events-none" />
+    <div className="relative w-full max-w-sm bg-slate-800 border-t-4 border-blue-400 rounded-t-2xl shadow-[0_-8px_40px_rgba(59,130,246,0.45)] px-3 pt-2.5 animate-in slide-in-from-bottom duration-300" style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }} onPointerDown={(e) => e.preventDefault()}>
       <div className="flex items-center justify-between mb-2 px-1">
-        <span className="text-[11px] font-black text-slate-400 tracking-wider">{label}</span>
-        <span className="font-mono text-lg font-black text-white">{value || '—'}</span>
+        <span className="text-[12px] font-black text-blue-300 tracking-wider bg-blue-500/20 border border-blue-400/50 rounded px-1.5 py-0.5">{label}</span>
+        <span className="font-mono text-xl font-black text-white">{value || '—'}</span>
       </div>
       <div className="grid grid-cols-4 gap-1.5">
         {['1', '2', '3', 'bs', '4', '5', '6', 'clear', '7', '8', '9', 'x', 'extra', '0', '.', 'done'].map((k) => {
@@ -1401,7 +1402,7 @@ const TenkeyPad = ({ label, value, extraKey, decimalField, onKey, zClass = 'z-50
             if (!showNow) return <div key="x" />;
             return (
               <button key="x" type="button" onClick={() => onKey('now')}
-                className="h-12 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-black transition-colors">NOW</button>
+                className="h-14 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-black transition-colors">NOW</button>
             );
           }
           const isExtra = k === 'extra';
@@ -1411,7 +1412,7 @@ const TenkeyPad = ({ label, value, extraKey, decimalField, onKey, zClass = 'z-50
           return (
             <button key={k} type="button" disabled={disabled}
               onClick={() => { if (action) onKey(action); }}
-              className={`h-12 rounded font-mono text-lg font-bold transition-colors ${k === 'done' ? 'bg-blue-600 hover:bg-blue-500 text-white text-sm font-black' : 'bg-slate-800 hover:bg-slate-700 text-white'} ${disabled ? 'opacity-30' : ''}`}>
+              className={`h-14 rounded-lg font-mono text-xl font-bold transition-colors border ${k === 'done' ? 'bg-blue-600 hover:bg-blue-500 border-blue-400 text-white text-base font-black' : 'bg-slate-700 hover:bg-slate-600 border-slate-500 text-white'} ${disabled ? 'opacity-30' : ''}`}>
               {label2}
             </button>
           );
