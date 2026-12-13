@@ -1,4 +1,4 @@
-// NavlogView.fixed-v42.jsx — 2026-12-14 (fixed-v41 + テンキーの順送り入力 (本人希望): ATO を入力して「次へ」を押すと右隣の FUEL → ALT → TMP → WND へ順にカーソルが移る。NOW ボタンでも FUEL へ進む。移管高度で ALT/TMP/WND が消えている行では FUEL の次で終了。最後の欄で「完了」を押すと閉じて次のフィックスへスクロール (ATO から始めた場合)。途中で閉じたいとき用に右上に ✕ を追加。それ以外は fixed-v41 のまま)
+// NavlogView.fixed-v43.jsx — 2026-12-14 (fixed-v42 + 入力中欄のハイライト移動 (本人希望): テンキーの順送りに合わせて、入力している欄の周りに明るい青枠と発光を表示し、欄から欄へ移るのが目で追えるようにした。順送り時は元の欄のフォーカス枠を消して二重表示を防ぐ。Takeoff 欄も同じハイライト。それ以外は fixed-v42 のまま)
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { SafeIcon } from './SharedComponents';
 import { renderQRCode } from './qrcode';
@@ -2317,6 +2317,10 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
       { field: 'actWind', label: 'WND' },
   ];
   const padSequenceFor = (target) => (target && target.transferBlank ? PAD_SEQUENCE.slice(0, 2) : PAD_SEQUENCE);
+  // 入力中の欄を明るい枠で示す (2026-12-14 本人希望: 順送りで枠が移るのが分かるように)
+  const padHighlight = (wp, field) => (padTarget && padTarget.wp === wp && padTarget.field === field)
+      ? ' shadow-[0_0_0_2px_rgba(147,197,253,1),0_0_16px_rgba(96,165,250,0.95)]'
+      : '';
   const advancePad = () => {
       if (!padTarget || padTarget.field === 'takeoff') { closePad(); return; }
       const seq = padSequenceFor(padTarget);
@@ -2329,6 +2333,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
           return;
       }
       const row = ((calculatedData && calculatedData.flightData) || []).find(r => r.wp === padTarget.wp);
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
       setPadTarget({ ...padTarget, field: next.field, label: next.label });
       setPadValue(row ? (row[next.field] || "") : "");
   };
@@ -3116,7 +3121,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                   value={takeoffTime} 
                   onChange={(e) => setTakeoffTime(e.target.value.replace(/[^0-9]/g, ''))} 
                   onFocus={() => openPad(null, 'takeoff', 'TAKEOFF (Z)', takeoffTime)}
-                  className="bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[13px] font-mono font-black text-white text-center w-16 h-5 focus:outline-none focus:border-blue-500 transition-colors" 
+                  className={`bg-slate-800 border border-slate-600 rounded px-1.5 py-0.5 text-[13px] font-mono font-black text-white text-center w-16 h-5 focus:outline-none focus:border-blue-500 transition-all${padHighlight(null, 'takeoff')}`} 
                 />
               </div>
 
@@ -3461,7 +3466,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                           value={row.ato} 
                           onChange={(e) => handleUpdateActual(row.wp, 'ato', e.target.value.replace(/[^0-9]/g, ''))} 
                           onFocus={() => openPad(row.wp, 'ato', 'ATO', row.ato, isTransferBlank)}
-                          className={`w-full max-w-[65px] mx-auto bg-[#05070a] border rounded py-1 text-center font-mono text-[13px] font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 transition-colors ${row.ato ? 'border-blue-500/50 text-white' : 'border-slate-700 text-slate-400'}`} 
+                          className={`w-full max-w-[65px] mx-auto bg-[#05070a] border rounded py-1 text-center font-mono text-[13px] font-bold focus:outline-none focus:ring-1 focus:ring-blue-500 transition-all ${row.ato ? 'border-blue-500/50 text-white' : 'border-slate-700 text-slate-400'}${padHighlight(row.wp, 'ato')}`} 
                       />
                     </div>
                     
@@ -3482,7 +3487,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                           value={row.afob} 
                           onChange={(e) => handleUpdateActual(row.wp, 'afob', e.target.value.replace(/[^0-9.]/g, ''))} 
                           onFocus={() => openPad(row.wp, 'afob', 'FUEL', row.afob, isTransferBlank)}
-                          className={`w-full bg-[#05070a] border rounded py-1 text-center font-mono text-[13px] font-bold focus:outline-none focus:ring-1 focus:ring-green-500 transition-colors ${row.afob ? 'border-green-500/50 text-white' : 'border-slate-700 text-slate-400'}`} 
+                          className={`w-full bg-[#05070a] border rounded py-1 text-center font-mono text-[13px] font-bold focus:outline-none focus:ring-1 focus:ring-green-500 transition-all ${row.afob ? 'border-green-500/50 text-white' : 'border-slate-700 text-slate-400'}${padHighlight(row.wp, 'afob')}`} 
                       />
                       <span className={`font-mono text-[10px] leading-none ${row.fuelDiff > 0 ? 'text-green-400 font-bold' : row.fuelDiff < 0 ? 'text-red-400 font-bold' : 'text-transparent'}`}>
                           {row.fuelDiff !== null ? (`${row.fuelDiff > 0 ? '+' : ''}${row.fuelDiff.toFixed(1)}`) : '-'}
@@ -3509,7 +3514,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                               value={row.actAlt} 
                               onChange={(e) => handleUpdateActual(row.wp, 'actAlt', e.target.value.toUpperCase())} 
                               onFocus={() => openPad(row.wp, 'actAlt', 'ALT', row.actAlt, isTransferBlank)}
-                              className="w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-colors shadow-inner px-0.5" 
+                              className={`w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-all shadow-inner px-0.5${padHighlight(row.wp, 'actAlt')}`} 
                             />
                         </div>
                         <div className="flex flex-col items-center justify-center w-[40px] relative shrink-0">
@@ -3526,7 +3531,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                               value={row.actTmp} 
                               onChange={(e) => handleUpdateActual(row.wp, 'actTmp', e.target.value)} 
                               onFocus={() => openPad(row.wp, 'actTmp', 'TMP', row.actTmp, isTransferBlank)}
-                              className="w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-colors shadow-inner px-0.5" 
+                              className={`w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-all shadow-inner px-0.5${padHighlight(row.wp, 'actTmp')}`} 
                             />
                         </div>
                         <div className="flex flex-col items-center justify-center flex-1 max-w-[65px] relative shrink-0">
@@ -3543,7 +3548,7 @@ export const NavlogView = ({ flightId, state, updateState, onApplyFlightPlan, na
                               value={row.actWind} 
                               onChange={(e) => { const d = e.target.value.replace(/[^0-9]/g, '').slice(0, 6); handleUpdateActual(row.wp, 'actWind', d.length > 3 ? `${d.slice(0, 3)}/${d.slice(3)}` : d); }} 
                               onFocus={() => openPad(row.wp, 'actWind', 'WND', row.actWind, isTransferBlank)}
-                              className="w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-colors shadow-inner px-0.5" 
+                              className={`w-full bg-[#05070a] border border-slate-700 rounded text-center text-[13px] font-mono font-bold py-1 text-white focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none transition-all shadow-inner px-0.5${padHighlight(row.wp, 'actWind')}`} 
                             />
                         </div>
                         </>)}
