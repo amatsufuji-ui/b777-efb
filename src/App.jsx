@@ -1,8 +1,8 @@
-// App-27.jsx — 2026-11-29 (App-26.jsx + DASHBOARDのLANDING性能のデフォルトを「ENG INOP + 離陸重量」に変更 (本人希望)。※先に渡した App.updated-eng-inop-default.jsx は、今日アップロードされた古い App.jsx (GET WX より前の世代) を土台にしたため SKEW-T が先祖帰りした。本版は現行系統の App-26 を土台に同じ変更だけを入れたもの。変更は landingCondition の初期値と機番/機種変更時のリセット値のみ。それ以外は App-26 のまま)
+// App-30.jsx — 2026-12-14 (App-29 + NAVLOG計画風の欠落2件を修正 (ANA159実CFPをpdf.js実抽出で再現): (1) pdf.js が風向・風速を「277」「142」の2トークンに割る行があり (NUBDA・NANAC・NOGAL・OXASA・59N00・65N20)、単一トークン前提の風正規表現に一致せず空欄になっていた。気温トークンの直後の3桁+2〜3桁を風として結合する。(2) WINDS/TEMP ALOFT 表の見出しが pdf.js テキストでは「-WINDS/TEMP   ALOFT」と空白が入り、App-29 の補完が発動していなかった。空白を許す正規表現で探す。それ以外は App-29 のまま)
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import * as LucideIcons from 'lucide-react';
 
-const APP_VERSION = "15.9"; 
+const APP_VERSION = "16.0"; 
 
 import { RAW_CSV_DATA, aircraftRegistrationList, BUDDYCOM_LINKS, ICAO_COORDS } from './data/flightData';
 import { aircraftPerformanceData, defaultCruiseWeights, defaultLandingWeights, modelKeyMap, AIRCRAFT_DIMENSIONS, SEAT_DATA, CRUISE_PERF_DATA, VREF_DATA, HOLD_SPD_DATA_RAW, MANEUVER_1_3G_MACH_DATA, TARGET_PITCH_N1_DATA_RAW, LANDING_DIST_DATA_RAW, B777_WIND_LIMITS, MAX_MAN_DATA } from './data/perfData';
@@ -179,8 +179,20 @@ const wxIdbSave = async (record) => {
     } finally { db.close(); }
 };
 
+// 画像取得のタイムアウト (2026-12-14 App-29): 機内Wi-Fi等の不安定な回線で
+// fetch がぶら下がり、GET WX が無言で止まって見えるのを防ぐ。
+const wxFetchWithTimeout = async (url, opts = {}, ms = 15000) => {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, ms) : null;
+    try {
+        return await fetch(url, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+};
+
 const wxFetchDataUrl = async (url) => {
-    const res = await fetch(url, { cache: 'no-store' });
+    const res = await wxFetchWithTimeout(url, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
     return await new Promise((resolve, reject) => {
@@ -310,7 +322,7 @@ const wxPreloadAllFrames = async (nd) => {
 // 場合だけ PNG の dataURL にする。ブラウザによっては opaque 応答の本文
 // を読めず、その場合は例外にして呼び出し側で欠落扱いにする。
 const wxFetchOpaqueDataUrl = async (url) => {
-    const res = await fetch(url, { mode: 'no-cors', cache: 'no-store' });
+    const res = await wxFetchWithTimeout(url, { mode: 'no-cors', cache: 'no-store' });
     const buf = await res.arrayBuffer();
     if (!buf || buf.byteLength < 5000) throw new Error('opaque body unavailable');
     const bytes = new Uint8Array(buf);
@@ -687,14 +699,25 @@ export default function App() {
 
   const [selectedDep, setSelectedDep] = useState(""); const [selectedArr, setSelectedArr] = useState(""); const [selectedFlightId, setSelectedFlightId] = useState(""); const [selectedAirlineCode, setSelectedAirlineCode] = useState(""); const [selectedAirline, setSelectedAirline] = useState(""); const [selectedCallsign, setSelectedCallsign] = useState(""); const [trafficTimeRange, setTrafficTimeRange] = useState(30); const [depTrafficMode, setDepTrafficMode] = useState("DEP"); const [arrTrafficMode, setArrTrafficMode] = useState("OFF");
   
-  const [state, setState] = useState(() => getSavedState('state', { 
-    selectedReg: "", selectedType: "777-200", isaDev: 0, cruiseAltitude: 30000, 
-    landingCondition: "1 ENG INOP", selectedRwyCond: "6-DRY", windComponent: 0, 
-    appSpeedAdditive: 5, pressureAlt: 0, rwSlope: 0, reverserConfig: "Both", 
-    factConfig: "1.00", aiConfig: "OFF", cruiseWeight: 400000, landingWeight: 400000, 
-    ptowOrig: null, pldwOrig: null, toElevOrig: null, ldElevOrig: null,
-    buffetMargin: "1.3G"
-  }));
+  const [state, setState] = useState(() => {
+    const saved = getSavedState('state', {
+      selectedReg: "", selectedType: "777-200", isaDev: 0, cruiseAltitude: 30000,
+      landingCondition: "1 ENG INOP", selectedRwyCond: "6-DRY", windComponent: 0,
+      appSpeedAdditive: 5, pressureAlt: 0, rwSlope: 0, reverserConfig: "One",
+      factConfig: "1.00", aiConfig: "OFF", cruiseWeight: 400000, landingWeight: 400000,
+      ptowOrig: null, pldwOrig: null, toElevOrig: null, ldElevOrig: null,
+      buffetMargin: "1.3G"
+    });
+    // LANDING は起動のたびに ENG INOP + 離陸重量をデフォルト表示 (2026-12-13 本人希望)。
+    // 保存済み状態が初期値を上書きして App-27 のデフォルトが効いていなかったため、復元後に強制する。
+    return {
+      ...saved,
+      landingCondition: "1 ENG INOP",
+      landingWeight: saved.ptowOrig || saved.landingWeight || 400000,
+      pressureAlt: saved.toElevOrig !== null && saved.toElevOrig !== undefined ? saved.toElevOrig : saved.pressureAlt,
+      reverserConfig: "One",
+    };
+  });
   
   const [cruiseWtInputText, setCruiseWtInputText] = useState(formatWeightDisplay(state.cruiseWeight)); 
   const [ldgWtInputText, setLdgWtInputText] = useState(formatWeightDisplay(state.landingWeight));
@@ -953,31 +976,25 @@ export default function App() {
       if (data.isa !== undefined && !isNaN(data.isa)) next.isaDev = data.isa;
       if (data.alt !== undefined) next.cruiseAltitude = data.alt;
       
-      if (data.ptow !== undefined) { 
-        next.cruiseWeight = data.ptow * 1000; 
-        next.ptowOrig = data.ptow * 1000; 
-        if (prev.landingCondition === "1 ENG INOP") {
-            next.landingWeight = data.ptow * 1000;
-        }
+      // CFP 読込のたびに LANDING を ENG INOP + 離陸重量のデフォルトに戻す (2026-12-13 本人希望)
+      next.landingCondition = "1 ENG INOP";
+      next.reverserConfig = "One";
+
+      if (data.ptow !== undefined) {
+        next.cruiseWeight = data.ptow * 1000;
+        next.ptowOrig = data.ptow * 1000;
+        next.landingWeight = data.ptow * 1000;
       }
-      if (data.pldw !== undefined) { 
-        next.pldwOrig = data.pldw * 1000; 
-        if (prev.landingCondition !== "1 ENG INOP") {
-            next.landingWeight = data.pldw * 1000;
-        }
+      if (data.pldw !== undefined) {
+        next.pldwOrig = data.pldw * 1000;
       }
-      
-      if (data.toElev !== undefined) { 
-        next.toElevOrig = Math.round(data.toElev / 100) * 100; 
-        if (prev.landingCondition === "1 ENG INOP") {
-            next.pressureAlt = next.toElevOrig;
-        }
+
+      if (data.toElev !== undefined) {
+        next.toElevOrig = Math.round(data.toElev / 100) * 100;
+        next.pressureAlt = next.toElevOrig;
       }
-      if (data.ldElev !== undefined) { 
-        next.ldElevOrig = Math.round(data.ldElev / 100) * 100; 
-        if (prev.landingCondition !== "1 ENG INOP") {
-            next.pressureAlt = next.ldElevOrig;
-        }
+      if (data.ldElev !== undefined) {
+        next.ldElevOrig = Math.round(data.ldElev / 100) * 100;
       }
       return next;
     });
@@ -1311,6 +1328,17 @@ export default function App() {
             continue;
         }
 
+        // 風向・風速が2トークンに割れる場合 (2026-12-14 App-30): pdf.js は
+        // 行によって ZWIND を「277」「142」と分けて返す (ANA159 の NUBDA 等
+        // 6行で確認)。気温トークンの直後という位置で判定して結合する。
+        if (/^\d{3}$/.test(token) && parseInt(token, 10) <= 360
+            && i > 0 && /^(?:-[0-9]{2}|M[0-9]{2})$/i.test(tokens[i-1])
+            && i + 1 < tokens.length && /^\d{2,3}$/.test(tokens[i+1])) {
+            pendingWind = `${token}/${tokens[i+1].padStart(3, '0')}`;
+            i++; // 風速トークンを消費
+            continue;
+        }
+
         if (/^\d{3}\/?\d{2,3}$/.test(token)) {
             let cleanWind = token;
             if (!cleanWind.includes('/')) {
@@ -1462,6 +1490,78 @@ export default function App() {
             return !(dupOf(newPlan[idx - 1]) || dupOf(newPlan[idx + 1]));
         });
     }
+
+    // ▼ 計画風・気温の欠落補完 (2026-12-14 App-29): CFP の上昇・降下区間は
+    //    NAVLOG 表の TMP/ZWIND が「..」で空欄になる (ANA159 KJFK-RJTT で
+    //    GAYEL〜TOC と MESSE 以降が該当し、本人が「logの風が一部入って
+    //    いない」と気づいた)。CFP 末尾の WINDS/TEMP ALOFT FCST 表から、
+    //    その地点の計画高度 (無ければ最寄りの計画高度) に最も近い高度列の
+    //    値を補う。表に無い地点 (FIR境界等) は最も近い行の計画値で代用する。
+    //    pdf.js のテキストは改行がページ単位しか無いため、表の解析は
+    //    行ではなくトークン列に対する正規表現で行う。
+    try {
+        const aloftHead = text.match(/-WINDS\/TEMP\s+ALOFT/);
+        const aloftIdx = aloftHead ? aloftHead.index : -1;
+        if (aloftIdx !== -1 && newPlan.some(r => !r.plnWind || !r.plnTmp)) {
+            const aloftText = text.substring(aloftIdx);
+            const headMatch = aloftText.match(/((?:\d{5}\s+){4,}\d{5})/);
+            let aloftAlts = headMatch ? headMatch[1].trim().split(/\s+/).map(Number) : null;
+            if (!aloftAlts || aloftAlts.length < 3) aloftAlts = [12000, 18000, 24000, 30000, 34000, 39000, 45000];
+            const aloftMap = {};
+            const rowRe = /\b([A-Z][A-Z0-9]{2,5})\s+((?:\d{4}M\d{2}\s+){2,}\d{4}M\d{2})/g;
+            let rm;
+            while ((rm = rowRe.exec(aloftText)) !== null) {
+                const cells = rm[2].trim().split(/\s+/).map((tok) => {
+                    const cm = tok.match(/^(\d{2})(\d{2})M(\d{2})$/);
+                    if (!cm) return null;
+                    let dirCode = parseInt(cm[1], 10);
+                    let spd = parseInt(cm[2], 10);
+                    if (dirCode >= 50) { dirCode -= 50; spd += 100; }
+                    return {
+                        wind: `${String(dirCode * 10).padStart(3, '0')}/${String(spd).padStart(3, '0')}`,
+                        tmp: `-${cm[3]}`,
+                    };
+                });
+                if (cells.some(Boolean)) aloftMap[rm[1]] = cells;
+            }
+            const flOf = (r) => {
+                const mm = String((r && r.plnAlt) || '').match(/FL(\d{2,3})/);
+                return mm ? parseInt(mm[1], 10) * 100 : null;
+            };
+            const refAltOf = (idx) => {
+                let a = flOf(newPlan[idx]);
+                if (a) return a;
+                for (let k = idx + 1; k < newPlan.length; k++) { a = flOf(newPlan[k]); if (a) return a; }
+                for (let k = idx - 1; k >= 0; k--) { a = flOf(newPlan[k]); if (a) return a; }
+                return 30000;
+            };
+            newPlan.forEach((row, idx) => {
+                if (row.plnWind && row.plnTmp) return;
+                const cells = aloftMap[row.wp];
+                if (cells) {
+                    const ref = refAltOf(idx);
+                    let best = 0;
+                    aloftAlts.forEach((altFt, ci) => {
+                        if (Math.abs(altFt - ref) < Math.abs(aloftAlts[best] - ref)) best = ci;
+                    });
+                    const cell = cells[Math.min(best, cells.length - 1)];
+                    if (cell) {
+                        if (!row.plnWind) row.plnWind = cell.wind;
+                        if (!row.plnTmp) row.plnTmp = cell.tmp;
+                        return;
+                    }
+                }
+                for (let d = 1; d < newPlan.length; d++) {
+                    const cand = [newPlan[idx + d], newPlan[idx - d]].find(r => r && r.plnWind && r.plnTmp);
+                    if (cand) {
+                        if (!row.plnWind) row.plnWind = cand.plnWind;
+                        if (!row.plnTmp) row.plnTmp = cand.plnTmp;
+                        break;
+                    }
+                }
+            });
+        }
+    } catch (e) { console.error('aloft wind fill failed', e); }
 
     if (!alt) {
         const toc = newPlan.find(wp => wp.plnAlt);
@@ -1661,19 +1761,28 @@ export default function App() {
   // NavlogView へ断面・平面フレームのキャッシュを促すイベントを出す。
   // SKEW-T 生成の成否とは独立に動き、失敗しても例外は外へ出さない。
   const runGetWxFetch = async () => {
+    // 取得開始を即座に知らせる (2026-12-14 App-29): 以前は完了トーストまで
+    // 無言で、気象図だけの再取得が「できなかった」ように見えた。
+    window.dispatchEvent(new CustomEvent('show-toast', { detail: '気象図を取得しています…' }));
     const identity = skewtIdentityOf(navlogData);
     let counts = { tafCount: 0, chartCount: 0, frameCount: 0 };
     try {
         counts = await wxFetchAndSaveAll(identity, navlogData);
     } catch (e) { console.error('GET WX fetch failed', e); }
     window.dispatchEvent(new CustomEvent('getwx-preload'));
-    // 先読みの完了まで待つ (2026-11-21 App-24)。トーストが出た時点で
-    // SW キャッシュへの読み込みも終わっている、が分かるようにするため。
-    let preloadOk = 0;
-    try { preloadOk = await wxPreloadAllFrames(navlogData); } catch (e) { console.error('GET WX preload failed', e); }
+    // 先読みは最大60秒だけ待つ (2026-12-14 App-29): 全フレーム先読みは
+    // 回線次第で数分かかり、完了トーストを塞いで「できなかった」ように
+    // 見えた。60秒を超えたら裏で続け、トーストには継続中と添える。
+    let preloadOk = null;
+    try {
+        preloadOk = await Promise.race([
+            wxPreloadAllFrames(navlogData),
+            new Promise((resolve) => setTimeout(() => resolve(null), 60000)),
+        ]);
+    } catch (e) { console.error('GET WX preload failed', e); }
     const total = counts.tafCount + counts.chartCount + counts.frameCount;
     window.dispatchEvent(new CustomEvent('show-toast', { detail: total > 0
-        ? `気象図を取得しました（時系列 ${counts.tafCount}枚・解説図 ${counts.chartCount}枚・断面/平面 ${counts.frameCount}フレーム・先読み ${preloadOk}枚）`
+        ? `気象図を取得しました（時系列 ${counts.tafCount}枚・解説図 ${counts.chartCount}枚・断面/平面 ${counts.frameCount}フレーム${preloadOk !== null ? `・先読み ${preloadOk}枚` : '・先読みは継続中'}）`
         : '気象図の取得に失敗しました。通信環境を確認してください。' }));
     return counts;
   };
@@ -1684,8 +1793,11 @@ export default function App() {
         return;
     }
 
-    if (skewTProgress !== null) return; // 処理中はブロック
-    if (skewtBusyRef.current) return; // 単地点の追加生成中もブロック (相互排他、2026-11-15 App-14)
+    if (skewTProgress !== null || skewtBusyRef.current) {
+        // 無言で戻ると「押しても何も起きない」ように見えるため知らせる (2026-12-14 App-29)
+        window.dispatchEvent(new CustomEvent('show-toast', { detail: '処理中です。終わってからもう一度押してください' }));
+        return;
+    }
     skewtBusyRef.current = true;
 
     // 出発遅延 (分): 確認ダイアログで確定した値を引数で受け取る。
